@@ -114,7 +114,7 @@ class HikingGattServer(
         advertiser = bluetoothAdapter?.bluetoothLeAdvertiser ?: return
 
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.AdvertiseMode_BALANCED)
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
             .setConnectable(true)
             .setTimeout(0)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
