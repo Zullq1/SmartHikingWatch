@@ -1,4 +1,4 @@
-package com.skripsi.smarthiking.ble
+package com.skripsi.smarthiking
 
 import android.annotation.SuppressLint
 import android.bluetooth.*
