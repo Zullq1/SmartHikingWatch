@@ -1,4 +1,4 @@
-package com.smarthiking.watch
+package com.skripsi.smarthiking
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
