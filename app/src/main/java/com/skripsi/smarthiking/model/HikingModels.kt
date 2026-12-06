@@ -1,29 +1,12 @@
-package com.skripsi.smarthiking.model
+package com.smarthiking.watch
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
-import kotlin.math.sqrt
 
-enum class ClimberStatus(val code: Int, val label: String) {
-    PRIMA(0, "PRIMA"),
-    BAIK(1, "BAIK"),
-    WASPADA(2, "WASPADA"),
-    KRITIS(3, "KRITIS");
-
-    companion object {
-        fun fromCode(code: Int): ClimberStatus =
-            entries.find { it.code == code } ?: BAIK
-    }
-}
-
-enum class WatchEvent(val code: Byte) {
-    NONE(0x00),
-    SOS_TRIGGERED(0x01),
-    REST_CHECKPOINT_TOGGLE(0x02)
-}
-
-data class TelemetryPacket(
+data class SensorSnapshot(
     val heartRate: Int = 0,
     val spo2: Int = 0,
     val hrvRmssd: Int = 0,
@@ -32,76 +15,53 @@ data class TelemetryPacket(
     val batteryPercent: Int = 100,
     val isHrValid: Boolean = false,
     val isSpo2Valid: Boolean = false,
-    val sequence: Int = 0
+    val isSpo2HardwareAvailable: Boolean = false,
+    val azimuthDeg: Int = 0,
+    val cardinalDir: String = "U",
+    val hrHistory: List<Int> = emptyList(),
+    val hrvHistory: List<Int> = emptyList()
 ) {
-    fun toByteArray(): ByteArray {
-        val buffer = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
-        buffer.put(heartRate.coerceIn(0, 255).toByte())
-        buffer.put(spo2.coerceIn(0, 100).toByte())
-        buffer.putShort(hrvRmssd.coerceIn(0, 65535).toShort())
-        buffer.putShort(lastIbiMs.coerceIn(0, 65535).toShort())
-        buffer.putShort(altitudeMeters.coerceIn(-500, 9000).toShort())
-        buffer.put(batteryPercent.coerceIn(0, 100).toByte())
-
+    fun to12BytePacket(sequence: Int): ByteArray {
         var flags = 0
         if (isHrValid) flags = flags or 0x01
         if (isSpo2Valid) flags = flags or 0x02
-        buffer.put(flags.toByte())
 
-        buffer.putShort((sequence and 0xFFFF).toShort())
-        return buffer.array()
+        return ByteBuffer.allocate(12)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .put(heartRate.coerceIn(0, 255).toByte())                    // Byte 0: HR (bpm)
+            .put(spo2.coerceIn(0, 255).toByte())                         // Byte 1: SpO2 (%)
+            .putShort(hrvRmssd.coerceIn(0, 65535).toShort())             // Byte 2-3: HRV RMSSD (ms)
+            .putShort(lastIbiMs.coerceIn(0, 65535).toShort())            // Byte 4-5: IBI (ms)
+            .putShort(altitudeMeters.coerceIn(-32768, 32767).toShort())  // Byte 6-7: Elevasi (mdpl)
+            .put(batteryPercent.coerceIn(0, 100).toByte())               // Byte 8: Baterai (%)
+            .put(flags.toByte())                                           // Byte 9: Flags validitas
+            .putShort((sequence and 0xFFFF).toShort())                   // Byte 10-11: Sequence
+            .array()
     }
 }
 
-data class DashboardCommand(
+object WatchEvent {
+    const val SOS_EMERGENCY: Byte = 0x01
+    const val POS_TOGGLE: Byte = 0x02
+}
+
+data class WatchUiState(
+    val isBleConnected: Boolean = false,
     val ikpScore: Int = 100,
-    val status: ClimberStatus = ClimberStatus.PRIMA,
-    val triggerHapticAlert: Boolean = false,
-    val isRestingConfirmed: Boolean = false
-) {
-    companion object {
-        fun fromBytes(bytes: ByteArray): DashboardCommand {
-            if (bytes.isEmpty()) return DashboardCommand()
-            val ikp = (bytes[0].toInt() and 0xFF).coerceIn(0, 100)
-            val statusCode = if (bytes.size > 1) bytes[1].toInt() and 0xFF else 0
-            val flags = if (bytes.size > 2) bytes[2].toInt() and 0xFF else 0
+    val statusCode: Int = 0, // 0=PRIMA, 1=BAIK, 2=WASPADA, 3=KRITIS
+    val isResting: Boolean = false,
+    val samplingIntervalMs: Long = 1000L, // 1000ms (1Hz) atau 5000ms (0.2Hz Hemat Daya)
+    val fallAlertCountdown: Int = 0,      // >0 berarti deteksi jatuh aktif & menghitung mundur ke SOS
+    val sensor: SensorSnapshot = SensorSnapshot()
+)
 
-            return DashboardCommand(
-                ikpScore = ikp,
-                status = ClimberStatus.fromCode(statusCode),
-                triggerHapticAlert = (flags and 0x01) != 0,
-                isRestingConfirmed = (flags and 0x02) != 0
-            )
-        }
-    }
-}
+object MonitorStateHolder {
+    private val _uiState = MutableStateFlow(WatchUiState())
+    val uiState: StateFlow<WatchUiState> = _uiState.asStateFlow()
 
-class HrvRmssdCalculator(private val windowSize: Int = 20) {
-    private val ibiWindow = ArrayDeque<Int>()
+    var serviceRef: HikingMonitorService? = null
 
-    @Synchronized
-    fun addIbi(ibiMs: Int): Int {
-        if (ibiMs !in 300..2000) return calculateRmssd()
-        if (ibiWindow.size >= windowSize) {
-            ibiWindow.removeFirst()
-        }
-        ibiWindow.addLast(ibiMs)
-        return calculateRmssd()
-    }
-
-    @Synchronized
-    fun calculateRmssd(): Int {
-        if (ibiWindow.size < 3) return 0
-        var sumSquaredDiff = 0.0
-        var validPairs = 0
-
-        for (i in 0 until ibiWindow.size - 1) {
-            val diff = (ibiWindow[i + 1] - ibiWindow[i]).toDouble()
-            if (abs(diff) <= 250.0) {
-                sumSquaredDiff += diff * diff
-                validPairs++
-            }
-        }
-        return if (validPairs > 0) sqrt(sumSquaredDiff / validPairs).toInt() else 0
+    fun update(transform: (WatchUiState) -> WatchUiState) {
+        _uiState.value = transform(_uiState.value)
     }
 }
