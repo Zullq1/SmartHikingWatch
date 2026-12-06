@@ -32,13 +32,11 @@ class HikingSensorManager(
     )
     val snapshot: StateFlow<SensorSnapshot> = _snapshot.asStateFlow()
 
-    // Window IBI & Riwayat Sparkline
     private val ibiWindow = ArrayDeque<Int>()
     private val hrSparkline = ArrayDeque<Int>()
     private val hrvSparkline = ArrayDeque<Int>()
     private val maxSparklinePoints = 24
 
-    // Buffer Kompas Magnetometer
     private val gravityReading = FloatArray(3)
     private val magnetReading = FloatArray(3)
     private val rotationMatrix = FloatArray(9)
@@ -47,7 +45,6 @@ class HikingSensorManager(
     private var hasMagnet = false
     private var lastCompassUpdateMs = 0L
 
-    // State Deteksi Jatuh (Tahap 1: Benturan Keras -> Tahap 2: Diam 10 Detik)
     private var impactTimestampMs = 0L
     private var postImpactStillSamples = 0
     private var lastFallTriggerMs = 0L
@@ -101,7 +98,7 @@ class HikingSensorManager(
                 val hpa = event.values.firstOrNull() ?: return
                 if (hpa > 300f) {
                     val alt = SensorManager.getAltitude(
-                        SensorManager.PRESSURE_STANDARD_ATMHERE,
+                        SensorManager.PRESSURE_STANDARD_ATMOSPHERE,
                         hpa
                     ).roundToInt()
                     _snapshot.value = _snapshot.value.copy(altitudeMeters = alt)
@@ -122,7 +119,6 @@ class HikingSensorManager(
             }
 
             else -> {
-                // Pembacaan SpO2 jika sensor tersedia di firmware jam
                 if (spo2Sensor != null && event.sensor.type == spo2Sensor.type) {
                     val spo2Val = event.values.firstOrNull()?.roundToInt() ?: 0
                     if (spo2Val in 60..100) {
@@ -181,29 +177,25 @@ class HikingSensorManager(
 
     private fun processFallDetection(ax: Float, ay: Float, az: Float) {
         val now = System.currentTimeMillis()
-        val magnitude = sqrt(ax * ax + ay * ay + az * az) // Gravitasi normal ~ 9.81 m/s^2
+        val magnitude = sqrt(ax * ax + ay * ay + az * az)
 
-        // Tahap 1: Deteksi benturan keras mendadak (> 25.5 m/s^2 atau ~2.6 G)
         if (magnitude > 25.5f && (now - lastFallTriggerMs > 30_000L)) {
             impactTimestampMs = now
             postImpactStillSamples = 0
             return
         }
 
-        // Tahap 2: Evaluasi fase diam tidak bergerak selama 10 detik pasca benturan
         if (impactTimestampMs > 0L) {
             val elapsed = now - impactTimestampMs
             if (elapsed in 1500L..12_000L) {
                 if (abs(magnitude - 9.81f) < 1.6f) {
                     postImpactStillSamples++
-                    // Pada SENSOR_DELAY_GAME (~50Hz), ~350 sampel diam = ~7-10 detik tak bergerak
                     if (postImpactStillSamples >= 350) {
                         impactTimestampMs = 0L
                         lastFallTriggerMs = now
                         onFallDetected()
                     }
                 } else if (abs(magnitude - 9.81f) > 4.5f) {
-                    // Pendaki kembali bergerak aktif -> batalkan dugaan jatuh
                     impactTimestampMs = 0L
                     postImpactStillSamples = 0
                 }
