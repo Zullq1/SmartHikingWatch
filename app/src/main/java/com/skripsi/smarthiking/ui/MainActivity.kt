@@ -18,7 +18,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -29,6 +28,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.*
+import com.skripsi.smarthiking.model.MonitorStateHolder
+import com.skripsi.smarthiking.model.WatchUiState
+import com.skripsi.smarthiking.service.HikingMonitorService
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -63,8 +65,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SmartHikingPagerRoot() {
     val state by MonitorStateHolder.uiState.collectAsState()
-    var currentPage by remember { mutableIntStateOf(0) } // 0 = Utama IKP, 1 = Grafik & Kompas
-    var dragAccum by remember { mutableFloatStateOf(0f) }
+    var currentPage by remember { mutableStateOf(0) }
+    var dragAccum by remember { mutableStateOf(0f) }
 
     val bgTint = when (state.statusCode) {
         3 -> Color(0xFF450A0A)
@@ -98,7 +100,6 @@ fun SmartHikingPagerRoot() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Header Status BLE + Adaptive Sampling Rate
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
@@ -119,7 +120,6 @@ fun SmartHikingPagerRoot() {
                     )
                 }
 
-                // Isi Halaman Aktif
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (currentPage == 0) {
                         MainIkpPage(state)
@@ -128,7 +128,6 @@ fun SmartHikingPagerRoot() {
                     }
                 }
 
-                // Indikator Titik Halaman (Bisa diketuk atau digeser)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -242,7 +241,6 @@ fun TelemetryCompassPage(state: WatchUiState) {
         verticalArrangement = Arrangement.SpaceEvenly,
         modifier = Modifier.fillMaxSize().padding(vertical = 2.dp)
     ) {
-        // 1. Grafik Mini HR & HRV
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -264,7 +262,6 @@ fun TelemetryCompassPage(state: WatchUiState) {
             )
         }
 
-        // 2. Kartu Barometer Elevasi & Kompas Magnetometer
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxWidth()
