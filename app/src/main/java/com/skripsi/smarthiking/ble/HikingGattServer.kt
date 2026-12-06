@@ -1,4 +1,4 @@
-package com.skripsi.smarthiking
+package com.skripsi.smarthiking.ble
 
 import android.annotation.SuppressLint
 import android.bluetooth.*
@@ -9,115 +9,84 @@ import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.os.Build
 import android.os.ParcelUuid
-import android.util.Log
-import com.skripsi.smarthiking.model.DashboardCommand
-import com.skripsi.smarthiking.model.TelemetryPacket
-import com.skripsi.smarthiking.model.WatchEvent
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 @SuppressLint("MissingPermission")
 class HikingGattServer(
     private val context: Context,
-    private val onCommandReceived: (DashboardCommand) -> Unit
+    private val onConnectionChanged: (Boolean) -> Unit,
+    private val onDashboardCommand: (ikp: Int, statusCode: Int, triggerHaptic: Boolean, isResting: Boolean) -> Unit
 ) {
     companion object {
-        private const val TAG = "HikingGattServer"
-
-        val SERVICE_UUID: UUID = UUID.fromString("f000aa00-0451-4000-b000-000000000000")
-        val TELEMETRY_CHAR_UUID: UUID = UUID.fromString("f000aa01-0451-4000-b000-000000000000")
-        val EVENT_CHAR_UUID: UUID = UUID.fromString("f000aa02-0451-4000-b000-000000000000")
-        val COMMAND_CHAR_UUID: UUID = UUID.fromString("f000aa03-0451-4000-b000-000000000000")
-        val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        val SERVICE_UUID: UUID        = UUID.fromString("f000aa00-0451-4000-b000-000000000000")
+        val CHAR_TELEMETRY_UUID: UUID = UUID.fromString("f000aa01-0451-4000-b000-000000000000")
+        val CHAR_EVENT_UUID: UUID     = UUID.fromString("f000aa02-0451-4000-b000-000000000000")
+        val CHAR_COMMAND_UUID: UUID   = UUID.fromString("f000aa03-0451-4000-b000-000000000000")
+        val CCCD_UUID: UUID           = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-    private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
-    private var gattServer: BluetoothGattServer? = null
+    private val adapter: BluetoothAdapter? = bluetoothManager.adapter
     private var advertiser: BluetoothLeAdvertiser? = null
+    private var gattServer: BluetoothGattServer? = null
 
-    private var telemetryCharacteristic: BluetoothGattCharacteristic? = null
-    private var eventCharacteristic: BluetoothGattCharacteristic? = null
+    private var telemetryChar: BluetoothGattCharacteristic? = null
+    private var eventChar: BluetoothGattCharacteristic? = null
+    private var connectedDevice: BluetoothDevice? = null
 
-    private val subscribedDevices = ConcurrentHashMap<String, BluetoothDevice>()
-    private var lastTelemetryBytes: ByteArray = TelemetryPacket().toByteArray()
-    private var lastEventBytes: ByteArray = byteArrayOf(WatchEvent.NONE.code)
+    fun start() {
+        if (adapter == null || !adapter.isEnabled) return
 
-    private val _isConnected = MutableStateFlow(false)
-    val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
-
-    fun startServer() {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
-            Log.e(TAG, "Bluetooth tidak aktif")
-            return
-        }
         gattServer = bluetoothManager.openGattServer(context, gattCallback)
-        setupService()
-        startAdvertising()
-    }
-
-    fun stopServer() {
-        try {
-            advertiser?.stopAdvertising(advertiseCallback)
-            gattServer?.clearServices()
-            gattServer?.close()
-            subscribedDevices.clear()
-            _isConnected.value = false
-        } catch (e: Exception) {
-            Log.e(TAG, "Gagal menghentikan GATT Server: ${e.message}")
-        }
-    }
-
-    private fun setupService() {
         val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
 
-        telemetryCharacteristic = BluetoothGattCharacteristic(
-            TELEMETRY_CHAR_UUID,
+        telemetryChar = BluetoothGattCharacteristic(
+            CHAR_TELEMETRY_UUID,
             BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_READ,
             BluetoothGattCharacteristic.PERMISSION_READ
         ).apply {
-            addDescriptor(createCccdDescriptor())
+            addDescriptor(
+                BluetoothGattDescriptor(
+                    CCCD_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                )
+            )
         }
 
-        eventCharacteristic = BluetoothGattCharacteristic(
-            EVENT_CHAR_UUID,
-            BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_READ,
+        eventChar = BluetoothGattCharacteristic(
+            CHAR_EVENT_UUID,
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY,
             BluetoothGattCharacteristic.PERMISSION_READ
         ).apply {
-            addDescriptor(createCccdDescriptor())
+            addDescriptor(
+                BluetoothGattDescriptor(
+                    CCCD_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                )
+            )
         }
 
-        val commandCharacteristic = BluetoothGattCharacteristic(
-            COMMAND_CHAR_UUID,
+        val commandChar = BluetoothGattCharacteristic(
+            CHAR_COMMAND_UUID,
             BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
             BluetoothGattCharacteristic.PERMISSION_WRITE
         )
 
-        service.addCharacteristic(telemetryCharacteristic)
-        service.addCharacteristic(eventCharacteristic)
-        service.addCharacteristic(commandCharacteristic)
-
+        service.addCharacteristic(telemetryChar)
+        service.addCharacteristic(eventChar)
+        service.addCharacteristic(commandChar)
         gattServer?.addService(service)
-    }
 
-    private fun createCccdDescriptor(): BluetoothGattDescriptor {
-        return BluetoothGattDescriptor(
-            CCCD_UUID,
-            BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
-        )
+        startAdvertising()
     }
 
     private fun startAdvertising() {
-        advertiser = bluetoothAdapter?.bluetoothLeAdvertiser ?: return
-
+        advertiser = adapter?.bluetoothLeAdvertiser ?: return
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setConnectable(true)
             .setTimeout(0)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .build()
 
         val advertiseData = AdvertiseData.Builder()
@@ -132,55 +101,57 @@ class HikingGattServer(
         advertiser?.startAdvertising(settings, advertiseData, scanResponse, advertiseCallback)
     }
 
-    fun notifyTelemetry(packet: TelemetryPacket) {
-        val bytes = packet.toByteArray()
-        lastTelemetryBytes = bytes
-        val char = telemetryCharacteristic ?: return
-        broadcastNotification(char, bytes)
+    fun stop() {
+        try {
+            advertiser?.stopAdvertising(advertiseCallback)
+            gattServer?.close()
+        } catch (_: Exception) {
+        }
+        connectedDevice = null
+        onConnectionChanged(false)
     }
 
-    fun notifyWatchEvent(event: WatchEvent) {
-        val bytes = byteArrayOf(event.code)
-        lastEventBytes = bytes
-        val char = eventCharacteristic ?: return
-        broadcastNotification(char, bytes)
+    fun sendTelemetry(payload12Bytes: ByteArray) {
+        val device = connectedDevice ?: return
+        val char = telemetryChar ?: return
+        notifyCharacteristic(device, char, payload12Bytes)
     }
 
-    private fun broadcastNotification(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-        val server = gattServer ?: return
-        if (subscribedDevices.isEmpty()) return
+    fun sendEvent(eventCode: Byte) {
+        val device = connectedDevice ?: return
+        val char = eventChar ?: return
+        notifyCharacteristic(device, char, byteArrayOf(eventCode))
+    }
 
-        subscribedDevices.values.forEach { device ->
+    private fun notifyCharacteristic(
+        device: BluetoothDevice,
+        characteristic: BluetoothGattCharacteristic,
+        payload: ByteArray
+    ) {
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                server.notifyCharacteristicChanged(device, characteristic, false, value)
+                gattServer?.notifyCharacteristicChanged(device, characteristic, false, payload)
             } else {
                 @Suppress("DEPRECATION")
-                characteristic.value = value
+                characteristic.value = payload
                 @Suppress("DEPRECATION")
-                server.notifyCharacteristicChanged(device, characteristic, false)
+                gattServer?.notifyCharacteristicChanged(device, characteristic, false)
             }
+        } catch (_: Exception) {
         }
     }
 
-    private val advertiseCallback = object : AdvertiseCallback() {
-        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
-            Log.i(TAG, "BLE Advertising aktif untuk Smart Hiking Monitor")
-        }
-
-        override fun onStartFailure(errorCode: Int) {
-            Log.e(TAG, "BLE Advertising gagal, kode error: $errorCode")
-        }
-    }
+    private val advertiseCallback = object : AdvertiseCallback() {}
 
     private val gattCallback = object : BluetoothGattServerCallback() {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-            when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> {
-                    _isConnected.value = true
-                }
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    subscribedDevices.remove(device.address)
-                    _isConnected.value = subscribedDevices.isNotEmpty()
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                connectedDevice = device
+                onConnectionChanged(true)
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (connectedDevice?.address == device.address) {
+                    connectedDevice = null
+                    onConnectionChanged(false)
                 }
             }
         }
@@ -192,36 +163,11 @@ class HikingGattServer(
             preparedWrite: Boolean,
             responseNeeded: Boolean,
             offset: Int,
-            value: ByteArray?
+            value: ByteArray
         ) {
-            if (descriptor.uuid == CCCD_UUID) {
-                val isEnabling = value?.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == true
-                if (isEnabling) {
-                    subscribedDevices[device.address] = device
-                    _isConnected.value = true
-                } else {
-                    subscribedDevices.remove(device.address)
-                }
-                if (responseNeeded) {
-                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-            } else if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+            if (responseNeeded) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             }
-        }
-
-        override fun onCharacteristicReadRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            offset: Int,
-            characteristic: BluetoothGattCharacteristic
-        ) {
-            val payload = when (characteristic.uuid) {
-                TELEMETRY_CHAR_UUID -> lastTelemetryBytes
-                EVENT_CHAR_UUID -> lastEventBytes
-                else -> byteArrayOf()
-            }
-            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, payload)
         }
 
         override fun onCharacteristicWriteRequest(
@@ -231,16 +177,18 @@ class HikingGattServer(
             preparedWrite: Boolean,
             responseNeeded: Boolean,
             offset: Int,
-            value: ByteArray?
+            value: ByteArray
         ) {
-            if (characteristic.uuid == COMMAND_CHAR_UUID && value != null) {
-                val cmd = DashboardCommand.fromBytes(value)
-                onCommandReceived(cmd)
-                if (responseNeeded) {
-                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-            } else if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+            if (characteristic.uuid == CHAR_COMMAND_UUID && value.size >= 3) {
+                val ikp = value[0].toInt() and 0xFF
+                val statusCode = value[1].toInt() and 0xFF
+                val flags = value[2].toInt() and 0xFF
+                val triggerHaptic = (flags and 0x01) != 0
+                val isResting = (flags and 0x02) != 0
+                onDashboardCommand(ikp, statusCode, triggerHaptic, isResting)
+            }
+            if (responseNeeded) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             }
         }
     }
