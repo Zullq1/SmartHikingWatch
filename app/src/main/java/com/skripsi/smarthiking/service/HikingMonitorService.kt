@@ -1,9 +1,13 @@
-package com.skripsi.smarthiking
+package com.skripsi.smarthiking.service
 
 import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.os.*
+import com.skripsi.smarthiking.ble.HikingGattServer
+import com.skripsi.smarthiking.model.MonitorStateHolder
+import com.skripsi.smarthiking.model.WatchEvent
+import com.skripsi.smarthiking.sensors.HikingSensorManager
 import kotlinx.coroutines.*
 
 class HikingMonitorService : Service() {
@@ -49,9 +53,6 @@ class HikingMonitorService : Service() {
             while (isActive) {
                 val currentState = MonitorStateHolder.uiState.value
 
-                // Adaptive BLE Sampling Rate:
-                // 1 Hz (1000 ms) saat WASPADA/KRITIS, Istirahat Pos (HRR 1m), atau Deteksi Jatuh
-                // 0.2 Hz (5000 ms) saat PRIMA/BAIK untuk menghemat baterai Wear OS
                 val intervalMs = if (
                     currentState.statusCode >= 2 ||
                     currentState.isResting ||
