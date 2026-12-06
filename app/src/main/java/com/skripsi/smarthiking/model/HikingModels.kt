@@ -1,5 +1,6 @@
-package com.skripsi.smarthiking
+package com.skripsi.smarthiking.model
 
+import com.skripsi.smarthiking.service.HikingMonitorService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,8 +51,8 @@ data class WatchUiState(
     val ikpScore: Int = 100,
     val statusCode: Int = 0, // 0=PRIMA, 1=BAIK, 2=WASPADA, 3=KRITIS
     val isResting: Boolean = false,
-    val samplingIntervalMs: Long = 1000L, // 1000ms (1Hz) atau 5000ms (0.2Hz Hemat Daya)
-    val fallAlertCountdown: Int = 0,      // >0 berarti deteksi jatuh aktif & menghitung mundur ke SOS
+    val samplingIntervalMs: Long = 1000L,
+    val fallAlertCountdown: Int = 0,
     val sensor: SensorSnapshot = SensorSnapshot()
 )
 
