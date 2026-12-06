@@ -1,4 +1,4 @@
-package com.smarthiking.watch
+package com.skripsi.smarthiking
 
 import android.app.*
 import android.content.Context
