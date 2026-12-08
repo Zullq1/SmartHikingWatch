@@ -190,7 +190,7 @@ class HikingSensorManager(
         val now = System.currentTimeMillis()
         val magnitude = sqrt(ax * ax + ay * ay + az * az)
 
-        if (magnitude > 25.5f && (now - lastFallTriggerMs > 30_000L)) {
+        if (magnitude > 33.0f && (now - lastFallTriggerMs > 30_000L)) {
             impactTimestampMs = now
             postImpactStillSamples = 0
             return
