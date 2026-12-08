@@ -29,14 +29,14 @@ data class SensorSnapshot(
 
         return ByteBuffer.allocate(12)
             .order(ByteOrder.LITTLE_ENDIAN)
-            .put(heartRate.coerceIn(0, 255).toByte())                    // Byte 0: HR (bpm)
-            .put(spo2.coerceIn(0, 255).toByte())                         // Byte 1: SpO2 (%)
-            .putShort(hrvRmssd.coerceIn(0, 65535).toShort())             // Byte 2-3: HRV RMSSD (ms)
-            .putShort(lastIbiMs.coerceIn(0, 65535).toShort())            // Byte 4-5: IBI (ms)
-            .putShort(altitudeMeters.coerceIn(-32768, 32767).toShort())  // Byte 6-7: Elevasi (mdpl)
-            .put(batteryPercent.coerceIn(0, 100).toByte())               // Byte 8: Baterai (%)
-            .put(flags.toByte())                                           // Byte 9: Flags validitas
-            .putShort((sequence and 0xFFFF).toShort())                   // Byte 10-11: Sequence
+            .put(heartRate.coerceIn(0, 255).toByte())
+            .put(spo2.coerceIn(0, 255).toByte())
+            .putShort(hrvRmssd.coerceIn(0, 65535).toShort())
+            .putShort(lastIbiMs.coerceIn(0, 65535).toShort())
+            .putShort(altitudeMeters.coerceIn(-32768, 32767).toShort())
+            .put(batteryPercent.coerceIn(0, 100).toByte())
+            .put(flags.toByte())
+            .putShort((sequence and 0xFFFF).toShort())
             .array()
     }
 }
@@ -48,8 +48,9 @@ object WatchEvent {
 
 data class WatchUiState(
     val isBleConnected: Boolean = false,
+    val bleAdvStatus: String = "INIT BLE",
     val ikpScore: Int = 100,
-    val statusCode: Int = 0, // 0=PRIMA, 1=BAIK, 2=WASPADA, 3=KRITIS
+    val statusCode: Int = 0,
     val isResting: Boolean = false,
     val samplingIntervalMs: Long = 1000L,
     val fallAlertCountdown: Int = 0,
