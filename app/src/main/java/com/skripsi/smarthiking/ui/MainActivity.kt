@@ -180,12 +180,12 @@ fun SmartHikingPagerRoot() {
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(if (state.isBleConnected) Color(0xFF10B981) else Color(0xFF6B7280))
+                            .background(if (state.isBleConnected) Color(0xFF10B981) else Color(0xFFF59E0B))
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     val rateLabel = if (state.samplingIntervalMs <= 1000L) "1Hz" else "5s"
                     Text(
-                        text = if (state.isBleConnected) "BLE · $rateLabel" else "MENUNGGU HP",
+                        text = if (state.isBleConnected) "BLE · $rateLabel" else state.bleAdvStatus,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.LightGray
