@@ -3,6 +3,7 @@ package com.skripsi.smarthiking.service
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.*
 import com.skripsi.smarthiking.ble.HikingGattServer
 import com.skripsi.smarthiking.model.MonitorStateHolder
@@ -13,16 +14,20 @@ import kotlinx.coroutines.*
 class HikingMonitorService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private lateinit var sensorManager: HikingSensorManager
-    private lateinit var gattServer: HikingGattServer
+    private var sensorManager: HikingSensorManager? = null
+    private var gattServer: HikingGattServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var packetSequence: Int = 0
     private var fallCountdownJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            startForegroundNotification()
+        } catch (_: Exception) {
+        }
+
         MonitorStateHolder.serviceRef = this
-        startForegroundNotification()
         acquireWakeLock()
 
         sensorManager = HikingSensorManager(
@@ -40,12 +45,19 @@ class HikingMonitorService : Service() {
                     it.copy(ikpScore = ikp, statusCode = statusCode, isResting = isResting)
                 }
                 if (triggerHaptic) vibrateAlert(longAlert = (statusCode >= 3))
+            },
+            onAdvStatusChanged = { status ->
+                MonitorStateHolder.update { it.copy(bleAdvStatus = status) }
             }
         )
 
-        sensorManager.start()
-        gattServer.start()
+        sensorManager?.start()
+        gattServer?.start()
         startAdaptiveTelemetryLoop()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_STICKY
     }
 
     private fun startAdaptiveTelemetryLoop() {
@@ -62,13 +74,14 @@ class HikingMonitorService : Service() {
                 MonitorStateHolder.update { it.copy(samplingIntervalMs = intervalMs) }
                 delay(intervalMs)
 
-                if (packetSequence % 15 == 0) sensorManager.updateBattery()
+                val mgr = sensorManager ?: continue
+                if (packetSequence % 15 == 0) mgr.updateBattery()
 
-                val s = sensorManager.snapshot.value
+                val s = mgr.snapshot.value
                 MonitorStateHolder.update { it.copy(sensor = s) }
 
                 val packet = s.to12BytePacket(packetSequence++)
-                gattServer.sendTelemetry(packet)
+                gattServer?.sendTelemetry(packet)
             }
         }
     }
@@ -96,12 +109,12 @@ class HikingMonitorService : Service() {
     fun triggerPosToggle() {
         val nextRest = !MonitorStateHolder.uiState.value.isResting
         MonitorStateHolder.update { it.copy(isResting = nextRest) }
-        gattServer.sendEvent(WatchEvent.POS_TOGGLE)
+        gattServer?.sendEvent(WatchEvent.POS_TOGGLE)
         vibrateConfirm()
     }
 
     fun triggerSosEmergency() {
-        gattServer.sendEvent(WatchEvent.SOS_EMERGENCY)
+        gattServer?.sendEvent(WatchEvent.SOS_EMERGENCY)
         vibrateAlert(longAlert = true)
     }
 
@@ -141,13 +154,17 @@ class HikingMonitorService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
 
-        startForeground(101, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+        } else {
+            startForeground(101, notification)
+        }
     }
 
     override fun onDestroy() {
         scope.cancel()
-        sensorManager.stop()
-        gattServer.stop()
+        sensorManager?.stop()
+        gattServer?.stop()
         if (wakeLock?.isHeld == true) wakeLock?.release()
         MonitorStateHolder.serviceRef = null
         super.onDestroy()
