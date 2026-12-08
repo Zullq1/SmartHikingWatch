@@ -1,7 +1,8 @@
-package com.skripsi.smarthiking
+package com.skripsi.smarthiking.ui
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.wear.compose.material.*
 import com.skripsi.smarthiking.model.MonitorStateHolder
 import com.skripsi.smarthiking.model.WatchUiState
@@ -35,15 +37,36 @@ import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
+    private var permissionsGranted by mutableStateOf(false)
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        startForegroundService(Intent(this, HikingMonitorService::class.java))
+        checkAndStartService()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        requestRequiredPermissions()
+
+        setContent {
+            MaterialTheme {
+                if (!permissionsGranted) {
+                    PermissionPromptScreen(onRetry = { requestRequiredPermissions() })
+                } else {
+                    SmartHikingPagerRoot()
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkAndStartService()
+    }
+
+    private fun requiredPermissions(): Array<String> {
         val perms = mutableListOf(Manifest.permission.BODY_SENSORS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms.add(Manifest.permission.BLUETOOTH_CONNECT)
@@ -52,12 +75,61 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        permissionLauncher.launch(perms.toTypedArray())
+        return perms.toTypedArray()
+    }
 
-        setContent {
-            MaterialTheme {
-                SmartHikingPagerRoot()
+    private fun requestRequiredPermissions() {
+        checkAndStartService()
+        if (!permissionsGranted) {
+            permissionLauncher.launch(requiredPermissions())
+        }
+    }
+
+    private fun checkAndStartService() {
+        val coreGranted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.BODY_SENSORS
+        ) == PackageManager.PERMISSION_GRANTED && (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S || (
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+            )
+        )
+
+        permissionsGranted = coreGranted
+        if (coreGranted && MonitorStateHolder.serviceRef == null) {
+            try {
+                startForegroundService(Intent(this, HikingMonitorService::class.java))
+            } catch (_: Exception) {
             }
+        }
+    }
+}
+
+@Composable
+fun PermissionPromptScreen(onRetry: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0B0F19))
+            .padding(16.dp)
+    ) {
+        Text(
+            text = "Izin Sensor & BLE Diperlukan",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Button(
+            onClick = onRetry,
+            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF10B981)),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().height(40.dp)
+        ) {
+            Text("IZINKAN", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color.Black)
         }
     }
 }
