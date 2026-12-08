@@ -51,25 +51,35 @@ class HikingSensorManager(
     private var lastFallTriggerMs = 0L
 
     private fun findSpo2Sensor(): Sensor? {
-        return sensorManager.getSensorList(Sensor.TYPE_ALL).firstOrNull { s ->
-            val typeStr = s.stringType.lowercase()
-            val nameStr = s.name.lowercase()
-            typeStr.contains("spo2") || typeStr.contains("oxygen") ||
-                nameStr.contains("spo2") || nameStr.contains("oxygen")
+        return try {
+            sensorManager.getSensorList(Sensor.TYPE_ALL).firstOrNull { s ->
+                val typeStr = (s.stringType ?: "").lowercase()
+                val nameStr = (s.name ?: "").lowercase()
+                typeStr.contains("spo2") || typeStr.contains("oxygen") ||
+                    nameStr.contains("spo2") || nameStr.contains("oxygen")
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
     fun start() {
-        hrSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        pressureSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        accelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        magnetSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-        spo2Sensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        updateBattery()
+        try {
+            hrSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+            pressureSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+            accelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+            magnetSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+            spo2Sensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+            updateBattery()
+        } catch (_: SecurityException) {
+        }
     }
 
     fun stop() {
-        sensorManager.unregisterListener(this)
+        try {
+            sensorManager.unregisterListener(this)
+        } catch (_: Exception) {
+        }
         ibiWindow.clear()
         hrSparkline.clear()
         hrvSparkline.clear()
