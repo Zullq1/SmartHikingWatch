@@ -172,7 +172,7 @@ class HikingGattServer(
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
-        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             onAdvStatusChanged("ADV OK")
         }
 
