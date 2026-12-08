@@ -8,6 +8,8 @@ import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import java.util.UUID
 
@@ -85,11 +87,11 @@ class HikingGattServer(
             service.addCharacteristic(telemetryChar)
             service.addCharacteristic(eventChar)
             service.addCharacteristic(commandChar)
+            gattServer?.addService(service)
 
-            val added = gattServer?.addService(service) ?: false
-            if (!added) {
+            Handler(Looper.getMainLooper()).postDelayed({
                 startAdvertising()
-            }
+            }, 350L)
         } catch (_: SecurityException) {
             onAdvStatusChanged("IZIN BLE DITOLAK")
         } catch (_: Exception) {
@@ -170,7 +172,7 @@ class HikingGattServer(
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
-        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
             onAdvStatusChanged("ADV OK")
         }
 
@@ -180,14 +182,6 @@ class HikingGattServer(
     }
 
     private val gattCallback = object : BluetoothGattServerCallback() {
-        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                startAdvertising()
-            } else {
-                onAdvStatusChanged("SVC ERR:$status")
-            }
-        }
-
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connectedDevice = device
