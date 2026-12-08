@@ -15,7 +15,8 @@ import java.util.UUID
 class HikingGattServer(
     private val context: Context,
     private val onConnectionChanged: (Boolean) -> Unit,
-    private val onDashboardCommand: (ikp: Int, statusCode: Int, triggerHaptic: Boolean, isResting: Boolean) -> Unit
+    private val onDashboardCommand: (ikp: Int, statusCode: Int, triggerHaptic: Boolean, isResting: Boolean) -> Unit,
+    private val onAdvStatusChanged: (String) -> Unit = {}
 ) {
     companion object {
         val SERVICE_UUID: UUID        = UUID.fromString("f000aa00-0451-4000-b000-000000000000")
@@ -35,70 +36,97 @@ class HikingGattServer(
     private var connectedDevice: BluetoothDevice? = null
 
     fun start() {
-        if (adapter == null || !adapter.isEnabled) return
-
-        gattServer = bluetoothManager.openGattServer(context, gattCallback)
-        val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
-
-        telemetryChar = BluetoothGattCharacteristic(
-            CHAR_TELEMETRY_UUID,
-            BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_READ,
-            BluetoothGattCharacteristic.PERMISSION_READ
-        ).apply {
-            addDescriptor(
-                BluetoothGattDescriptor(
-                    CCCD_UUID,
-                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
-                )
-            )
+        if (adapter == null || !adapter.isEnabled) {
+            onAdvStatusChanged("BT MATI")
+            return
         }
 
-        eventChar = BluetoothGattCharacteristic(
-            CHAR_EVENT_UUID,
-            BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-            BluetoothGattCharacteristic.PERMISSION_READ
-        ).apply {
-            addDescriptor(
-                BluetoothGattDescriptor(
-                    CCCD_UUID,
-                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+        try {
+            gattServer = bluetoothManager.openGattServer(context, gattCallback)
+            if (gattServer == null) {
+                onAdvStatusChanged("GATT NULL")
+                return
+            }
+
+            val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+
+            telemetryChar = BluetoothGattCharacteristic(
+                CHAR_TELEMETRY_UUID,
+                BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            ).apply {
+                addDescriptor(
+                    BluetoothGattDescriptor(
+                        CCCD_UUID,
+                        BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                    )
                 )
+            }
+
+            eventChar = BluetoothGattCharacteristic(
+                CHAR_EVENT_UUID,
+                BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            ).apply {
+                addDescriptor(
+                    BluetoothGattDescriptor(
+                        CCCD_UUID,
+                        BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                    )
+                )
+            }
+
+            val commandChar = BluetoothGattCharacteristic(
+                CHAR_COMMAND_UUID,
+                BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_WRITE
             )
+
+            service.addCharacteristic(telemetryChar)
+            service.addCharacteristic(eventChar)
+            service.addCharacteristic(commandChar)
+
+            val added = gattServer?.addService(service) ?: false
+            if (!added) {
+                startAdvertising()
+            }
+        } catch (_: SecurityException) {
+            onAdvStatusChanged("IZIN BLE DITOLAK")
+        } catch (_: Exception) {
+            onAdvStatusChanged("GATT ERR")
         }
-
-        val commandChar = BluetoothGattCharacteristic(
-            CHAR_COMMAND_UUID,
-            BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
-            BluetoothGattCharacteristic.PERMISSION_WRITE
-        )
-
-        service.addCharacteristic(telemetryChar)
-        service.addCharacteristic(eventChar)
-        service.addCharacteristic(commandChar)
-        gattServer?.addService(service)
-
-        startAdvertising()
     }
 
     private fun startAdvertising() {
-        advertiser = adapter?.bluetoothLeAdvertiser ?: return
-        val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setConnectable(true)
-            .setTimeout(0)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-            .build()
+        try {
+            advertiser = adapter?.bluetoothLeAdvertiser
+            if (advertiser == null) {
+                onAdvStatusChanged("NO ADV")
+                return
+            }
 
-        val advertiseData = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .addServiceUuid(ParcelUuid(SERVICE_UUID))
-            .build()
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setConnectable(true)
+                .setTimeout(0)
+                .setTxPowerLevel(AdvertiseSettings.TX_POWER_HIGH)
+                .build()
 
-        val scanResponse = AdvertiseData.Builder()
-            .setIncludeDeviceName(true)
-            .build()
+            val advertiseData = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .addServiceUuid(ParcelUuid(SERVICE_UUID))
+                .build()
 
-        advertiser?.startAdvertising(settings, advertiseData, scanResponse, advertiseCallback)
+            val scanResponse = AdvertiseData.Builder()
+                .setIncludeDeviceName(true)
+                .build()
+
+            advertiser?.startAdvertising(settings, advertiseData, scanResponse, advertiseCallback)
+        } catch (_: SecurityException) {
+            onAdvStatusChanged("IZIN ADV DITOLAK")
+        } catch (_: Exception) {
+            onAdvStatusChanged("ADV FAIL")
+        }
     }
 
     fun stop() {
@@ -141,9 +169,25 @@ class HikingGattServer(
         }
     }
 
-    private val advertiseCallback = object : AdvertiseCallback() {}
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            onAdvStatusChanged("ADV OK")
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            onAdvStatusChanged("ADV ERR:$errorCode")
+        }
+    }
 
     private val gattCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                startAdvertising()
+            } else {
+                onAdvStatusChanged("SVC ERR:$status")
+            }
+        }
+
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connectedDevice = device
