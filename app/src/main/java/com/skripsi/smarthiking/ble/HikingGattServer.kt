@@ -170,7 +170,7 @@ class HikingGattServer(
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
-        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
             onAdvStatusChanged("ADV OK")
         }
 
@@ -180,7 +180,7 @@ class HikingGattServer(
     }
 
     private val gattCallback = object : BluetoothGattServerCallback() {
-        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 startAdvertising()
             } else {
