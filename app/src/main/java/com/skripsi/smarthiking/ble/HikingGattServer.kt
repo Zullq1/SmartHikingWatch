@@ -18,7 +18,8 @@ class HikingGattServer(
     private val context: Context,
     private val onConnectionChanged: (Boolean) -> Unit,
     private val onDashboardCommand: (ikp: Int, statusCode: Int, triggerHaptic: Boolean, isResting: Boolean) -> Unit,
-    private val onAdvStatusChanged: (String) -> Unit = {}
+    private val onAdvStatusChanged: (String) -> Unit = {},
+    private val onStopSessionRequested: () -> Unit = {}
 ) {
     companion object {
         val SERVICE_UUID: UUID        = UUID.fromString("f000aa00-0451-4000-b000-000000000000")
@@ -141,10 +142,10 @@ class HikingGattServer(
         onConnectionChanged(false)
     }
 
-    fun sendTelemetry(payload12Bytes: ByteArray) {
+    fun sendTelemetry(payload16Bytes: ByteArray) {
         val device = connectedDevice ?: return
         val char = telemetryChar ?: return
-        notifyCharacteristic(device, char, payload12Bytes)
+        notifyCharacteristic(device, char, payload16Bytes)
     }
 
     fun sendEvent(eventCode: Byte) {
@@ -217,16 +218,23 @@ class HikingGattServer(
             offset: Int,
             value: ByteArray
         ) {
+            if (responseNeeded) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+            }
+
             if (characteristic.uuid == CHAR_COMMAND_UUID && value.size >= 3) {
                 val ikp = value[0].toInt() and 0xFF
                 val statusCode = value[1].toInt() and 0xFF
                 val flags = value[2].toInt() and 0xFF
                 val triggerHaptic = (flags and 0x01) != 0
                 val isResting = (flags and 0x02) != 0
-                onDashboardCommand(ikp, statusCode, triggerHaptic, isResting)
-            }
-            if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                val stopSession = (flags and 0x04) != 0
+
+                if (stopSession) {
+                    onStopSessionRequested()
+                } else {
+                    onDashboardCommand(ikp, statusCode, triggerHaptic, isResting)
+                }
             }
         }
     }
