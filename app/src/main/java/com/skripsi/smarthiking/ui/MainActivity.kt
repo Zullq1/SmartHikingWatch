@@ -1,6 +1,7 @@
 package com.skripsi.smarthiking.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -63,11 +65,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        checkAndStartService()
+        if (!MonitorStateHolder.uiState.value.isSessionStopped) {
+            checkAndStartService()
+        }
     }
 
     private fun requiredPermissions(): Array<String> {
         val perms = mutableListOf(Manifest.permission.BODY_SENSORS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            perms.add(Manifest.permission.ACTIVITY_RECOGNITION)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms.add(Manifest.permission.BLUETOOTH_CONNECT)
             perms.add(Manifest.permission.BLUETOOTH_ADVERTISE)
@@ -137,8 +144,16 @@ fun PermissionPromptScreen(onRetry: () -> Unit) {
 @Composable
 fun SmartHikingPagerRoot() {
     val state by MonitorStateHolder.uiState.collectAsState()
+    val context = LocalContext.current
     var currentPage by remember { mutableStateOf(0) }
     var dragAccum by remember { mutableStateOf(0f) }
+
+    LaunchedEffect(state.isSessionStopped) {
+        if (state.isSessionStopped) {
+            delay(300L)
+            (context as? Activity)?.finishAndRemoveTask()
+        }
+    }
 
     val bgTint = when (state.statusCode) {
         3 -> Color(0xFF450A0A)
@@ -183,7 +198,7 @@ fun SmartHikingPagerRoot() {
                             .background(if (state.isBleConnected) Color(0xFF10B981) else Color(0xFFF59E0B))
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    val rateLabel = if (state.samplingIntervalMs <= 1000L) "1Hz" else "5s"
+                    val rateLabel = if (state.samplingIntervalMs <= 1000L) "1Hz" else "3s"
                     Text(
                         text = if (state.isBleConnected) "BLE · $rateLabel" else state.bleAdvStatus,
                         fontSize = 10.sp,
@@ -251,9 +266,8 @@ fun MainIkpPage(state: WatchUiState) {
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White
             )
-            val spo2Text = if (state.sensor.isSpo2Valid) " · ${state.sensor.spo2}%" else ""
             Text(
-                text = "❤ ${state.sensor.heartRate} bpm · ⛰ ${state.sensor.altitudeMeters}m$spo2Text",
+                text = "❤ ${state.sensor.heartRate} bpm · 🥾 ${state.sensor.cadenceSpm} spm",
                 fontSize = 11.sp,
                 color = Color(0xFFD1D5DB),
                 fontWeight = FontWeight.SemiBold
@@ -317,25 +331,25 @@ fun TelemetryCompassPage(state: WatchUiState) {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                .padding(horizontal = 8.dp, vertical = 5.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("❤ ${s.heartRate} bpm", fontSize = 10.sp, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
-                Text("💓 HRV ${s.hrvRmssd} ms", fontSize = 10.sp, color = Color(0xFFA78BFA), fontWeight = FontWeight.Bold)
+                Text("❤ ${s.heartRate} bpm", fontSize = 9.sp, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                Text("💓 HRV ${s.hrvRmssd} ms", fontSize = 9.sp, color = Color(0xFFA78BFA), fontWeight = FontWeight.Bold)
             }
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(3.dp))
             DualSparklineCanvas(
                 hrData = s.hrHistory,
                 hrvData = s.hrvHistory,
-                modifier = Modifier.fillMaxWidth().height(36.dp)
+                modifier = Modifier.fillMaxWidth().height(24.dp)
             )
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -343,11 +357,11 @@ fun TelemetryCompassPage(state: WatchUiState) {
                 modifier = Modifier
                     .weight(1f)
                     .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                    .padding(vertical = 4.dp, horizontal = 3.dp)
             ) {
-                Text("BAROMETER", fontSize = 9.sp, color = Color(0xFF9CA3AF), fontWeight = FontWeight.Bold)
-                Text("${s.altitudeMeters}", fontSize = 16.sp, color = Color(0xFFF59E0B), fontWeight = FontWeight.ExtraBold)
-                Text("mdpl", fontSize = 9.sp, color = Color.LightGray)
+                Text("KADENS/GERAK", fontSize = 8.sp, color = Color(0xFF9CA3AF), fontWeight = FontWeight.Bold)
+                Text("${s.cadenceSpm} spm", fontSize = 13.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.ExtraBold)
+                Text("Gerak ${s.motionIntensity}%", fontSize = 8.sp, color = Color.LightGray)
             }
 
             Column(
@@ -355,12 +369,21 @@ fun TelemetryCompassPage(state: WatchUiState) {
                 modifier = Modifier
                     .weight(1f)
                     .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                    .padding(vertical = 4.dp, horizontal = 3.dp)
             ) {
-                Text("KOMPAS", fontSize = 9.sp, color = Color(0xFF9CA3AF), fontWeight = FontWeight.Bold)
-                Text("${s.azimuthDeg}° ${s.cardinalDir}", fontSize = 15.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.ExtraBold)
-                Text("Magnetometer", fontSize = 9.sp, color = Color.LightGray)
+                Text("ELEVASI/ARAH", fontSize = 8.sp, color = Color(0xFF9CA3AF), fontWeight = FontWeight.Bold)
+                Text("${s.altitudeMeters}m", fontSize = 13.sp, color = Color(0xFFF59E0B), fontWeight = FontWeight.ExtraBold)
+                Text("${s.azimuthDeg}° ${s.cardinalDir}", fontSize = 8.sp, color = Color.LightGray)
             }
+        }
+
+        Button(
+            onClick = { MonitorStateHolder.serviceRef?.stopSessionAndShutdown() },
+            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF374151)),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth().height(28.dp)
+        ) {
+            Text("AKHIRI & MATIKAN JAM", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFCA5A5))
         }
     }
 }
