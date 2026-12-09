@@ -19,9 +19,11 @@ class HikingMonitorService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var packetSequence: Int = 0
     private var fallCountdownJob: Job? = null
+    private var isShuttingDown = false
 
     override fun onCreate() {
         super.onCreate()
+        MonitorStateHolder.reset()
         try {
             startForegroundNotification()
         } catch (_: Exception) {
@@ -48,6 +50,9 @@ class HikingMonitorService : Service() {
             },
             onAdvStatusChanged = { status ->
                 MonitorStateHolder.update { it.copy(bleAdvStatus = status) }
+            },
+            onStopSessionRequested = {
+                stopSessionAndShutdown()
             }
         )
 
@@ -57,33 +62,58 @@ class HikingMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startAdaptiveTelemetryLoop() {
         scope.launch {
-            while (isActive) {
+            while (isActive && !isShuttingDown) {
                 val currentState = MonitorStateHolder.uiState.value
 
                 val intervalMs = if (
                     currentState.statusCode >= 2 ||
                     currentState.isResting ||
                     currentState.fallAlertCountdown > 0
-                ) 1000L else 5000L
+                ) 1000L else 3000L
 
                 MonitorStateHolder.update { it.copy(samplingIntervalMs = intervalMs) }
                 delay(intervalMs)
 
                 val mgr = sensorManager ?: continue
+                mgr.refreshDynamicMetrics()
                 if (packetSequence % 15 == 0) mgr.updateBattery()
 
                 val s = mgr.snapshot.value
                 MonitorStateHolder.update { it.copy(sensor = s) }
 
-                val packet = s.to12BytePacket(packetSequence++)
+                val packet = s.to16BytePacket(packetSequence++)
                 gattServer?.sendTelemetry(packet)
             }
         }
+    }
+
+    fun stopSessionAndShutdown() {
+        if (isShuttingDown) return
+        isShuttingDown = true
+
+        vibrateShutdown()
+        MonitorStateHolder.update {
+            it.copy(isSessionStopped = true, isBleConnected = false, bleAdvStatus = "STOPPED")
+        }
+
+        scope.cancel()
+        sensorManager?.stop()
+        gattServer?.stop()
+        if (wakeLock?.isHeld == true) wakeLock?.release()
+        MonitorStateHolder.serviceRef = null
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
     }
 
     private fun handleFallDetected() {
@@ -122,6 +152,11 @@ class HikingMonitorService : Service() {
         getVibrator()?.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
     }
 
+    private fun vibrateShutdown() {
+        val pattern = longArrayOf(0, 120, 100, 260)
+        getVibrator()?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+    }
+
     private fun vibrateAlert(longAlert: Boolean) {
         val vibrator = getVibrator() ?: return
         val pattern = if (longAlert) longArrayOf(0, 400, 150, 400, 150, 500) else longArrayOf(0, 250, 150, 250)
@@ -150,7 +185,7 @@ class HikingMonitorService : Service() {
 
         val notification = Notification.Builder(this, channelId)
             .setContentTitle("Smart Hiking Aktif")
-            .setContentText("Adaptive BLE, Fall SOS & Sensor Aktif")
+            .setContentText("HR, HRV, Kadens, Gerak & Barometer Aktif")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
 
