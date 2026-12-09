@@ -26,17 +26,28 @@ class HikingSensorManager(
     private val pressureSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE)
     private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val magnetSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-    private val spo2Sensor: Sensor? = findSpo2Sensor()
+    private val stepDetectorSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+    private val stepCounterSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+    private val offBodySensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT)
 
-    private val _snapshot = MutableStateFlow(
-        SensorSnapshot(isSpo2HardwareAvailable = spo2Sensor != null)
-    )
+    private val _snapshot = MutableStateFlow(SensorSnapshot())
     val snapshot: StateFlow<SensorSnapshot> = _snapshot.asStateFlow()
 
     private val ibiWindow = ArrayDeque<Int>()
     private val hrSparkline = ArrayDeque<Int>()
     private val hrvSparkline = ArrayDeque<Int>()
     private val maxSparklinePoints = 24
+
+    // Pedometer & Kadens (steps/min)
+    private val stepTimestamps = ArrayDeque<Long>()
+    private var sessionSteps = 0
+    private var initialStepCounterBase = -1
+
+    // Akselerometer ENMO (Intensitas Gerak 0-100%)
+    private var smoothedEnmo = 0f
+
+    // Laju Kenaikan Elevasi Barometer (m/menit)
+    private val altitudeHistory = ArrayDeque<Pair<Long, Int>>()
 
     private val gravityReading = FloatArray(3)
     private val magnetReading = FloatArray(3)
@@ -50,27 +61,21 @@ class HikingSensorManager(
     private var postImpactStillSamples = 0
     private var lastFallTriggerMs = 0L
 
-    private fun findSpo2Sensor(): Sensor? {
-        return try {
-            sensorManager.getSensorList(Sensor.TYPE_ALL).firstOrNull { s ->
-                val typeStr = (s.stringType ?: "").lowercase()
-                val nameStr = (s.name ?: "").lowercase()
-                typeStr.contains("spo2") || typeStr.contains("oxygen") ||
-                    nameStr.contains("spo2") || nameStr.contains("oxygen")
-            }
-        } catch (_: Exception) {
-            null
-        }
+    fun start() {
+        registerSafe(hrSensor, SensorManager.SENSOR_DELAY_NORMAL)
+        registerSafe(pressureSensor, SensorManager.SENSOR_DELAY_NORMAL)
+        registerSafe(accelSensor, SensorManager.SENSOR_DELAY_GAME)
+        registerSafe(magnetSensor, SensorManager.SENSOR_DELAY_UI)
+        registerSafe(stepDetectorSensor, SensorManager.SENSOR_DELAY_NORMAL)
+        registerSafe(stepCounterSensor, SensorManager.SENSOR_DELAY_NORMAL)
+        registerSafe(offBodySensor, SensorManager.SENSOR_DELAY_NORMAL)
+        updateBattery()
     }
 
-    fun start() {
+    private fun registerSafe(sensor: Sensor?, rate: Int) {
+        sensor ?: return
         try {
-            hrSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-            pressureSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-            accelSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-            magnetSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-            spo2Sensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-            updateBattery()
+            sensorManager.registerListener(this, sensor, rate)
         } catch (_: SecurityException) {
         }
     }
@@ -83,6 +88,8 @@ class HikingSensorManager(
         ibiWindow.clear()
         hrSparkline.clear()
         hrvSparkline.clear()
+        stepTimestamps.clear()
+        altitudeHistory.clear()
     }
 
     fun updateBattery() {
@@ -90,6 +97,23 @@ class HikingSensorManager(
         if (level in 0..100) {
             _snapshot.value = _snapshot.value.copy(batteryPercent = level)
         }
+    }
+
+    fun refreshDynamicMetrics() {
+        val now = System.currentTimeMillis()
+        while (stepTimestamps.isNotEmpty() && now - stepTimestamps.first() > 30_000L) {
+            stepTimestamps.removeFirst()
+        }
+        val lastStepMs = stepTimestamps.lastOrNull() ?: 0L
+        val active = (now - lastStepMs) <= 4500L && stepTimestamps.isNotEmpty()
+        val spm = if (active) (stepTimestamps.size * 2).coerceIn(0, 240) else 0
+        val motionPct = ((smoothedEnmo / 5.5f) * 100f).roundToInt().coerceIn(0, 100)
+
+        _snapshot.value = _snapshot.value.copy(
+            cadenceSpm = spm,
+            isStepActive = active,
+            motionIntensity = motionPct
+        )
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -112,14 +136,22 @@ class HikingSensorManager(
                         SensorManager.PRESSURE_STANDARD_ATMOSPHERE,
                         hpa
                     ).roundToInt()
-                    _snapshot.value = _snapshot.value.copy(altitudeMeters = alt)
+                    processAltitudeAndClimbRate(alt)
                 }
             }
 
             Sensor.TYPE_ACCELEROMETER -> {
+                val ax = event.values[0]
+                val ay = event.values[1]
+                val az = event.values[2]
                 System.arraycopy(event.values, 0, gravityReading, 0, 3)
                 hasGravity = true
-                processFallDetection(event.values[0], event.values[1], event.values[2])
+
+                val magnitude = sqrt(ax * ax + ay * ay + az * az)
+                val enmo = abs(magnitude - 9.81f)
+                smoothedEnmo = (0.15f * enmo) + (0.85f * smoothedEnmo)
+
+                processFallDetection(magnitude)
                 updateCompassIfReady()
             }
 
@@ -129,16 +161,27 @@ class HikingSensorManager(
                 updateCompassIfReady()
             }
 
-            else -> {
-                if (spo2Sensor != null && event.sensor.type == spo2Sensor.type) {
-                    val spo2Val = event.values.firstOrNull()?.roundToInt() ?: 0
-                    if (spo2Val in 60..100) {
-                        _snapshot.value = _snapshot.value.copy(
-                            spo2 = spo2Val,
-                            isSpo2Valid = true
-                        )
-                    }
+            Sensor.TYPE_STEP_DETECTOR -> {
+                val now = System.currentTimeMillis()
+                stepTimestamps.addLast(now)
+                sessionSteps++
+                _snapshot.value = _snapshot.value.copy(stepCountSession = sessionSteps)
+                refreshDynamicMetrics()
+            }
+
+            Sensor.TYPE_STEP_COUNTER -> {
+                val totalSinceBoot = event.values.firstOrNull()?.toInt() ?: return
+                if (initialStepCounterBase < 0) {
+                    initialStepCounterBase = totalSinceBoot
+                } else if (stepDetectorSensor == null) {
+                    sessionSteps = (totalSinceBoot - initialStepCounterBase).coerceAtLeast(0)
+                    _snapshot.value = _snapshot.value.copy(stepCountSession = sessionSteps)
                 }
+            }
+
+            Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT -> {
+                val onBody = (event.values.firstOrNull() ?: 1f) != 0f
+                _snapshot.value = _snapshot.value.copy(isOnBody = onBody)
             }
         }
     }
@@ -173,6 +216,28 @@ class HikingSensorManager(
         )
     }
 
+    private fun processAltitudeAndClimbRate(altMeters: Int) {
+        val now = System.currentTimeMillis()
+        altitudeHistory.addLast(now to altMeters)
+        while (altitudeHistory.size > 2 && now - altitudeHistory.first().first > 60_000L) {
+            altitudeHistory.removeFirst()
+        }
+
+        var climbRate = 0
+        if (altitudeHistory.size >= 2) {
+            val oldest = altitudeHistory.first()
+            val dtMinutes = (now - oldest.first) / 60_000.0
+            if (dtMinutes >= 0.25) {
+                climbRate = ((altMeters - oldest.second) / dtMinutes).roundToInt().coerceIn(-120, 120)
+            }
+        }
+
+        _snapshot.value = _snapshot.value.copy(
+            altitudeMeters = altMeters,
+            climbRateMpm = climbRate
+        )
+    }
+
     private fun calculateRmssd(): Int {
         if (ibiWindow.size < 3) return 0
         var sumSq = 0.0
@@ -186,9 +251,8 @@ class HikingSensorManager(
         return if (count > 0) sqrt(sumSq / count).toInt() else 0
     }
 
-    private fun processFallDetection(ax: Float, ay: Float, az: Float) {
+    private fun processFallDetection(magnitude: Float) {
         val now = System.currentTimeMillis()
-        val magnitude = sqrt(ax * ax + ay * ay + az * az)
 
         if (magnitude > 33.0f && (now - lastFallTriggerMs > 30_000L)) {
             impactTimestampMs = now
