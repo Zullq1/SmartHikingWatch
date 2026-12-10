@@ -38,10 +38,13 @@ class HikingSensorManager(
     private val hrvSparkline = ArrayDeque<Int>()
     private val maxSparklinePoints = 24
 
-    // Pedometer & Kadens (steps/min)
+    // Pedometer Hybrid (Hardware Step Detector + Real-Time Accelerometer Peak Detector)
     private val stepTimestamps = ArrayDeque<Long>()
     private var sessionSteps = 0
     private var initialStepCounterBase = -1
+    private var lastAccelStepMs = 0L
+    private var lastHwStepMs = 0L
+    private var prevAccelMagnitude = 9.81f
 
     // Akselerometer ENMO (Intensitas Gerak 0-100%)
     private var smoothedEnmo = 0f
@@ -101,19 +104,35 @@ class HikingSensorManager(
 
     fun refreshDynamicMetrics() {
         val now = System.currentTimeMillis()
-        while (stepTimestamps.isNotEmpty() && now - stepTimestamps.first() > 30_000L) {
+        while (stepTimestamps.isNotEmpty() && now - stepTimestamps.first() > 20_000L) {
             stepTimestamps.removeFirst()
         }
         val lastStepMs = stepTimestamps.lastOrNull() ?: 0L
-        val active = (now - lastStepMs) <= 4500L && stepTimestamps.isNotEmpty()
-        val spm = if (active) (stepTimestamps.size * 2).coerceIn(0, 240) else 0
-        val motionPct = ((smoothedEnmo / 5.5f) * 100f).roundToInt().coerceIn(0, 100)
+        val active = (now - lastStepMs) <= 3500L && stepTimestamps.isNotEmpty()
+        val spm = if (active) {
+            if (stepTimestamps.size >= 2) {
+                val spanSec = ((stepTimestamps.last() - stepTimestamps.first()) / 1000.0).coerceAtLeast(1.0)
+                (((stepTimestamps.size - 1) / spanSec) * 60.0).roundToInt().coerceIn(20, 220)
+            } else {
+                60
+            }
+        } else {
+            0
+        }
+        val motionPct = ((smoothedEnmo / 4.5f) * 100f).roundToInt().coerceIn(0, 100)
 
         _snapshot.value = _snapshot.value.copy(
             cadenceSpm = spm,
             isStepActive = active,
-            motionIntensity = motionPct
+            motionIntensity = motionPct,
+            stepCountSession = sessionSteps
         )
+    }
+
+    private fun registerStepEvent(now: Long) {
+        stepTimestamps.addLast(now)
+        sessionSteps++
+        refreshDynamicMetrics()
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -141,6 +160,7 @@ class HikingSensorManager(
             }
 
             Sensor.TYPE_ACCELEROMETER -> {
+                val now = System.currentTimeMillis()
                 val ax = event.values[0]
                 val ay = event.values[1]
                 val az = event.values[2]
@@ -149,7 +169,16 @@ class HikingSensorManager(
 
                 val magnitude = sqrt(ax * ax + ay * ay + az * az)
                 val enmo = abs(magnitude - 9.81f)
-                smoothedEnmo = (0.15f * enmo) + (0.85f * smoothedEnmo)
+                smoothedEnmo = (0.18f * enmo) + (0.82f * smoothedEnmo)
+
+                // Deteksi puncak ayunan langkah langsung dari akselerometer (> 11.4 m/s²)
+                if (prevAccelMagnitude <= 11.4f && magnitude > 11.4f && magnitude < 28.0f) {
+                    if ((now - lastAccelStepMs) >= 340L && (now - lastHwStepMs) >= 340L) {
+                        lastAccelStepMs = now
+                        registerStepEvent(now)
+                    }
+                }
+                prevAccelMagnitude = magnitude
 
                 processFallDetection(magnitude)
                 updateCompassIfReady()
@@ -163,19 +192,23 @@ class HikingSensorManager(
 
             Sensor.TYPE_STEP_DETECTOR -> {
                 val now = System.currentTimeMillis()
-                stepTimestamps.addLast(now)
-                sessionSteps++
-                _snapshot.value = _snapshot.value.copy(stepCountSession = sessionSteps)
-                refreshDynamicMetrics()
+                lastHwStepMs = now
+                // Hindari penghitungan ganda jika baru terdeteksi akselerometer < 350 ms lalu
+                if ((now - lastAccelStepMs) >= 350L) {
+                    registerStepEvent(now)
+                }
             }
 
             Sensor.TYPE_STEP_COUNTER -> {
                 val totalSinceBoot = event.values.firstOrNull()?.toInt() ?: return
                 if (initialStepCounterBase < 0) {
                     initialStepCounterBase = totalSinceBoot
-                } else if (stepDetectorSensor == null) {
-                    sessionSteps = (totalSinceBoot - initialStepCounterBase).coerceAtLeast(0)
-                    _snapshot.value = _snapshot.value.copy(stepCountSession = sessionSteps)
+                } else {
+                    val hwDelta = (totalSinceBoot - initialStepCounterBase).coerceAtLeast(0)
+                    if (hwDelta > sessionSteps) {
+                        sessionSteps = hwDelta
+                        _snapshot.value = _snapshot.value.copy(stepCountSession = sessionSteps)
+                    }
                 }
             }
 
