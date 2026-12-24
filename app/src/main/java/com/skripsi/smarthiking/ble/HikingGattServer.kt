@@ -26,6 +26,7 @@ class HikingGattServer(
         val CHAR_TELEMETRY_UUID: UUID = UUID.fromString("f000aa01-0451-4000-b000-000000000000")
         val CHAR_EVENT_UUID: UUID     = UUID.fromString("f000aa02-0451-4000-b000-000000000000")
         val CHAR_COMMAND_UUID: UUID   = UUID.fromString("f000aa03-0451-4000-b000-000000000000")
+        val CHAR_GPS_UUID: UUID       = UUID.fromString("f000aa04-0451-4000-b000-000000000000")
         val CCCD_UUID: UUID           = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 
@@ -36,6 +37,7 @@ class HikingGattServer(
 
     private var telemetryChar: BluetoothGattCharacteristic? = null
     private var eventChar: BluetoothGattCharacteristic? = null
+    private var gpsChar: BluetoothGattCharacteristic? = null
     private var connectedDevice: BluetoothDevice? = null
 
     fun start() {
@@ -85,9 +87,23 @@ class HikingGattServer(
                 BluetoothGattCharacteristic.PERMISSION_WRITE
             )
 
+            gpsChar = BluetoothGattCharacteristic(
+                CHAR_GPS_UUID,
+                BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            ).apply {
+                addDescriptor(
+                    BluetoothGattDescriptor(
+                        CCCD_UUID,
+                        BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                    )
+                )
+            }
+
             service.addCharacteristic(telemetryChar)
             service.addCharacteristic(eventChar)
             service.addCharacteristic(commandChar)
+            service.addCharacteristic(gpsChar)
             gattServer?.addService(service)
 
             Handler(Looper.getMainLooper()).postDelayed({
@@ -152,6 +168,12 @@ class HikingGattServer(
         val device = connectedDevice ?: return
         val char = eventChar ?: return
         notifyCharacteristic(device, char, byteArrayOf(eventCode))
+    }
+
+    fun sendGps(payload12Bytes: ByteArray) {
+        val device = connectedDevice ?: return
+        val char = gpsChar ?: return
+        notifyCharacteristic(device, char, payload12Bytes)
     }
 
     private fun notifyCharacteristic(
