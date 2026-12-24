@@ -34,6 +34,8 @@ import androidx.core.content.ContextCompat
 import androidx.wear.compose.material.*
 import com.skripsi.smarthiking.model.MonitorStateHolder
 import com.skripsi.smarthiking.model.WatchUiState
+import com.skripsi.smarthiking.sensors.HikingGpsManager
+import com.skripsi.smarthiking.sensors.WatchGpsStateHolder
 import com.skripsi.smarthiking.service.HikingMonitorService
 import kotlinx.coroutines.delay
 
@@ -47,6 +49,15 @@ class MainActivity : ComponentActivity() {
         checkAndStartService()
     }
 
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (HikingGpsManager.hasFineLocationPermission(this)) {
+            MonitorStateHolder.serviceRef?.refreshForegroundType()
+            MonitorStateHolder.serviceRef?.enableGpsIfPermitted()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -57,7 +68,16 @@ class MainActivity : ComponentActivity() {
                 if (!permissionsGranted) {
                     PermissionPromptScreen(onRetry = { requestRequiredPermissions() })
                 } else {
-                    SmartHikingPagerRoot()
+                    SmartHikingPagerRoot(
+                        onRequestLocation = {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    )
                 }
             }
         }
@@ -71,7 +91,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requiredPermissions(): Array<String> {
-        val perms = mutableListOf(Manifest.permission.BODY_SENSORS)
+        val perms = mutableListOf(
+            Manifest.permission.BODY_SENSORS,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             perms.add(Manifest.permission.ACTIVITY_RECOGNITION)
         }
@@ -87,7 +111,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestRequiredPermissions() {
         checkAndStartService()
-        if (!permissionsGranted) {
+        if (!permissionsGranted || !HikingGpsManager.hasFineLocationPermission(this)) {
             permissionLauncher.launch(requiredPermissions())
         }
     }
@@ -103,10 +127,14 @@ class MainActivity : ComponentActivity() {
         )
 
         permissionsGranted = coreGranted
-        if (coreGranted && MonitorStateHolder.serviceRef == null) {
-            try {
-                startForegroundService(Intent(this, HikingMonitorService::class.java))
-            } catch (_: Exception) {
+        if (coreGranted) {
+            if (MonitorStateHolder.serviceRef == null) {
+                try {
+                    startForegroundService(Intent(this, HikingMonitorService::class.java))
+                } catch (_: Exception) {
+                }
+            } else {
+                MonitorStateHolder.serviceRef?.refreshForegroundType()
             }
         }
     }
@@ -142,7 +170,7 @@ fun PermissionPromptScreen(onRetry: () -> Unit) {
 }
 
 @Composable
-fun SmartHikingPagerRoot() {
+fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
     val state by MonitorStateHolder.uiState.collectAsState()
     val context = LocalContext.current
     var currentPage by remember { mutableStateOf(0) }
@@ -211,7 +239,7 @@ fun SmartHikingPagerRoot() {
                     if (currentPage == 0) {
                         MainIkpPage(state)
                     } else {
-                        TelemetryCompassPage(state)
+                        TelemetryCompassPage(state, onRequestLocation = onRequestLocation)
                     }
                 }
 
@@ -320,8 +348,31 @@ fun MainIkpPage(state: WatchUiState) {
 }
 
 @Composable
-fun TelemetryCompassPage(state: WatchUiState) {
+fun TelemetryCompassPage(
+    state: WatchUiState,
+    onRequestLocation: () -> Unit
+) {
     val s = state.sensor
+    val gps by WatchGpsStateHolder.state.collectAsState()
+    val context = LocalContext.current
+
+    val gpsBg = when {
+        gps.isEnabled && gps.hasFix -> Color(0xFF065F46)
+        gps.isEnabled -> Color(0xFF92400E)
+        else -> Color(0xFF374151)
+    }
+    val gpsTextColor = when {
+        gps.isEnabled && gps.hasFix -> Color(0xFFA7F3D0)
+        gps.isEnabled -> Color(0xFFFDE68A)
+        else -> Color(0xFFE5E7EB)
+    }
+    val gpsBtnLabel = when {
+        gps.isEnabled && gps.hasFix -> "GPS ±${gps.accuracyMeters}m"
+        gps.isEnabled -> "GPS ${gps.statusLabel}"
+        gps.statusLabel == "OFF" -> "GPS OFF"
+        else -> "GPS ${gps.statusLabel}"
+    }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceEvenly,
@@ -331,7 +382,7 @@ fun TelemetryCompassPage(state: WatchUiState) {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -340,11 +391,11 @@ fun TelemetryCompassPage(state: WatchUiState) {
                 Text("❤ ${s.heartRate} bpm", fontSize = 9.sp, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
                 Text("💓 HRV ${s.hrvRmssd} ms", fontSize = 9.sp, color = Color(0xFFA78BFA), fontWeight = FontWeight.Bold)
             }
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             DualSparklineCanvas(
                 hrData = s.hrHistory,
                 hrvData = s.hrvHistory,
-                modifier = Modifier.fillMaxWidth().height(24.dp)
+                modifier = Modifier.fillMaxWidth().height(20.dp)
             )
         }
 
@@ -357,7 +408,7 @@ fun TelemetryCompassPage(state: WatchUiState) {
                 modifier = Modifier
                     .weight(1f)
                     .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                    .padding(vertical = 4.dp, horizontal = 3.dp)
+                    .padding(vertical = 3.dp, horizontal = 3.dp)
             ) {
                 Text("KADENS/GERAK", fontSize = 8.sp, color = Color(0xFF9CA3AF), fontWeight = FontWeight.Bold)
                 Text("${s.cadenceSpm} spm", fontSize = 13.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.ExtraBold)
@@ -369,7 +420,7 @@ fun TelemetryCompassPage(state: WatchUiState) {
                 modifier = Modifier
                     .weight(1f)
                     .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                    .padding(vertical = 4.dp, horizontal = 3.dp)
+                    .padding(vertical = 3.dp, horizontal = 3.dp)
             ) {
                 Text("ELEVASI/ARAH", fontSize = 8.sp, color = Color(0xFF9CA3AF), fontWeight = FontWeight.Bold)
                 Text("${s.altitudeMeters}m", fontSize = 13.sp, color = Color(0xFFF59E0B), fontWeight = FontWeight.ExtraBold)
@@ -377,13 +428,33 @@ fun TelemetryCompassPage(state: WatchUiState) {
             }
         }
 
-        Button(
-            onClick = { MonitorStateHolder.serviceRef?.stopSessionAndShutdown() },
-            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF374151)),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth().height(28.dp)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text("AKHIRI & MATIKAN JAM", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFCA5A5))
+            Button(
+                onClick = {
+                    if (!gps.isEnabled && !HikingGpsManager.hasFineLocationPermission(context)) {
+                        onRequestLocation()
+                    } else {
+                        MonitorStateHolder.serviceRef?.toggleWatchGps()
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(backgroundColor = gpsBg),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f).height(30.dp)
+            ) {
+                Text(gpsBtnLabel, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = gpsTextColor)
+            }
+
+            Button(
+                onClick = { MonitorStateHolder.serviceRef?.stopSessionAndShutdown() },
+                colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF374151)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f).height(30.dp)
+            ) {
+                Text("AKHIRI", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFCA5A5))
+            }
         }
     }
 }
