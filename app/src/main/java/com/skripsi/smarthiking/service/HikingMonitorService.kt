@@ -5,25 +5,40 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.*
+import androidx.core.app.NotificationCompat
+import androidx.wear.ongoing.OngoingActivity
+import androidx.wear.ongoing.Status
 import com.skripsi.smarthiking.ble.HikingGattServer
 import com.skripsi.smarthiking.model.MonitorStateHolder
 import com.skripsi.smarthiking.model.WatchEvent
+import com.skripsi.smarthiking.sensors.HikingGpsManager
 import com.skripsi.smarthiking.sensors.HikingSensorManager
+import com.skripsi.smarthiking.sensors.WatchGpsStateHolder
+import com.skripsi.smarthiking.ui.MainActivity
 import kotlinx.coroutines.*
 
 class HikingMonitorService : Service() {
 
+    companion object {
+        private const val NOTIFICATION_ID = 101
+        private const val CHANNEL_ID = "smart_hiking_channel"
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var sensorManager: HikingSensorManager? = null
+    private var gpsManager: HikingGpsManager? = null
     private var gattServer: HikingGattServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var packetSequence: Int = 0
     private var fallCountdownJob: Job? = null
     private var isShuttingDown = false
+    private var fgsHasLocation = false
 
     override fun onCreate() {
         super.onCreate()
         MonitorStateHolder.reset()
+        WatchGpsStateHolder.reset()
         try {
             startForegroundNotification()
         } catch (_: Exception) {
@@ -35,6 +50,13 @@ class HikingMonitorService : Service() {
         sensorManager = HikingSensorManager(
             context = this,
             onFallDetected = { handleFallDetected() }
+        )
+
+        gpsManager = HikingGpsManager(
+            context = this,
+            onLocationUpdated = { gps ->
+                gattServer?.sendGps(gps.to12BytePacket())
+            }
         )
 
         gattServer = HikingGattServer(
@@ -92,6 +114,39 @@ class HikingMonitorService : Service() {
         }
     }
 
+    fun toggleWatchGps() {
+        if (WatchGpsStateHolder.state.value.isEnabled) {
+            gpsManager?.stop()
+            vibrateConfirm()
+        } else {
+            enableGpsIfPermitted()
+            vibrateConfirm()
+        }
+    }
+
+    fun enableGpsIfPermitted() {
+        if (isShuttingDown) return
+        if (!HikingGpsManager.hasFineLocationPermission(this)) {
+            WatchGpsStateHolder.update { it.copy(isEnabled = false, hasFix = false, statusLabel = "IZIN") }
+            return
+        }
+        refreshForegroundType()
+        gpsManager?.start()
+    }
+
+    fun refreshForegroundType() {
+        mainHandler.post {
+            if (isShuttingDown) return@post
+            val hasLoc = HikingGpsManager.hasAnyLocationPermission(this)
+            if (hasLoc && !fgsHasLocation) {
+                try {
+                    startForegroundNotification()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     fun stopSessionAndShutdown() {
         if (isShuttingDown) return
         isShuttingDown = true
@@ -102,6 +157,8 @@ class HikingMonitorService : Service() {
         }
 
         scope.cancel()
+        gpsManager?.stop()
+        WatchGpsStateHolder.reset()
         sensorManager?.stop()
         gattServer?.stop()
         if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -118,6 +175,7 @@ class HikingMonitorService : Service() {
 
     private fun handleFallDetected() {
         if (fallCountdownJob?.isActive == true) return
+        enableGpsIfPermitted()
         fallCountdownJob = scope.launch {
             for (sec in 15 downTo 1) {
                 MonitorStateHolder.update { it.copy(fallAlertCountdown = sec) }
@@ -144,7 +202,15 @@ class HikingMonitorService : Service() {
     }
 
     fun triggerSosEmergency() {
+        enableGpsIfPermitted()
         gattServer?.sendEvent(WatchEvent.SOS_EMERGENCY)
+        val currentGps = WatchGpsStateHolder.state.value
+        if (currentGps.hasFix) {
+            scope.launch {
+                delay(150L)
+                gattServer?.sendGps(currentGps.to12BytePacket())
+            }
+        }
         vibrateAlert(longAlert = true)
     }
 
@@ -179,25 +245,66 @@ class HikingMonitorService : Service() {
     }
 
     private fun startForegroundNotification() {
-        val channelId = "smart_hiking_channel"
-        val channel = NotificationChannel(channelId, "Smart Hiking Monitor", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Smart Hiking Monitor",
+            NotificationManager.IMPORTANCE_LOW
+        )
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
 
-        val notification = Notification.Builder(this, channelId)
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notificationBuilder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Smart Hiking Aktif")
-            .setContentText("HR, HRV, Kadens, Gerak & Barometer Aktif")
+            .setContentText("Ketuk untuk kembali memantau")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_WORKOUT)
+            .setContentIntent(pendingIntent)
+
+        val ongoingStatus = Status.Builder()
+            .addTemplate("Smart Hiking Aktif")
             .build()
 
+        val ongoingActivity = OngoingActivity.Builder(
+            applicationContext,
+            NOTIFICATION_ID,
+            notificationBuilder
+        )
+            .setStaticIcon(android.R.drawable.ic_menu_compass)
+            .setTouchIntent(pendingIntent)
+            .setStatus(ongoingStatus)
+            .build()
+
+        ongoingActivity.apply(applicationContext)
+
+        val hasLoc = HikingGpsManager.hasAnyLocationPermission(this)
+        fgsHasLocation = hasLoc
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+            val fgsType = if (hasLoc) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+            }
+            startForeground(NOTIFICATION_ID, notificationBuilder.build(), fgsType)
         } else {
-            startForeground(101, notification)
+            startForeground(NOTIFICATION_ID, notificationBuilder.build())
         }
     }
 
     override fun onDestroy() {
         scope.cancel()
+        gpsManager?.stop()
+        WatchGpsStateHolder.reset()
         sensorManager?.stop()
         gattServer?.stop()
         if (wakeLock?.isHeld == true) wakeLock?.release()
