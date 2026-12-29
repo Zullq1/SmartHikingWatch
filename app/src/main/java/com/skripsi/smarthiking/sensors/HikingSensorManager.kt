@@ -142,7 +142,7 @@ class HikingSensorManager(
                 val bpm = event.values.firstOrNull()?.toInt() ?: 0
                 val valid = event.accuracy >= SensorManager.SENSOR_STATUS_ACCURACY_LOW && bpm in 35..230
                 if (valid) {
-                    processHeartRate(bpm)
+                    processHeartRate(bpm, event.timestamp)
                 } else {
                     _snapshot.value = _snapshot.value.copy(isHrValid = false)
                 }
@@ -219,13 +219,15 @@ class HikingSensorManager(
         }
     }
 
-    private fun processHeartRate(bpm: Int) {
+    private fun processHeartRate(bpm: Int, sampleNs: Long) {
+        var freshIbi = false
         val estimatedIbi = (60000.0 / bpm).toInt()
         if (estimatedIbi in 300..2000) {
             val prevIbi = ibiWindow.lastOrNull()
             if (prevIbi == null || abs(estimatedIbi - prevIbi) <= 250) {
                 if (ibiWindow.size >= 20) ibiWindow.removeFirst()
                 ibiWindow.addLast(estimatedIbi)
+                freshIbi = true
             }
         }
 
@@ -244,6 +246,8 @@ class HikingSensorManager(
             hrvRmssd = rmssd,
             lastIbiMs = estimatedIbi,
             isHrValid = true,
+            sampleNs = sampleNs,
+            estimateValid = freshIbi && rmssd > 0,
             hrHistory = hrSparkline.toList(),
             hrvHistory = hrvSparkline.toList()
         )
@@ -266,7 +270,7 @@ class HikingSensorManager(
         }
 
         _snapshot.value = _snapshot.value.copy(
-            altitudeMeters = altMeters,
+            altitudeMeters = altMeters, altitudeValid = true,
             climbRateMpm = climbRate
         )
     }

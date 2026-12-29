@@ -16,7 +16,10 @@ data class SensorSnapshot(
     val motionIntensity: Int = 0,
     val climbRateMpm: Int = 0,
     val stepCountSession: Int = 0,
-    val batteryPercent: Int = 100,
+    val batteryPercent: Int = 255,
+    val sampleNs: Long = 0L,
+    val estimateValid: Boolean = false,
+    val altitudeValid: Boolean = false,
     val isHrValid: Boolean = false,
     val isOnBody: Boolean = true,
     val isStepActive: Boolean = false,
@@ -25,13 +28,18 @@ data class SensorSnapshot(
     val hrHistory: List<Int> = emptyList(),
     val hrvHistory: List<Int> = emptyList()
 ) {
-    fun to16BytePacket(sequence: Int): ByteArray {
+    fun researchPacket(sequence: Int, interactive: Boolean): ByteArray {
         var flags = 0
         if (isHrValid) flags = flags or 0x01
         if (isOnBody) flags = flags or 0x02
         if (isStepActive) flags = flags or 0x04
 
-        return ByteBuffer.allocate(16)
+        if (estimateValid) flags = flags or 8
+        if (altitudeValid) flags = flags or 16
+        if (interactive) flags = flags or 32
+        val age = if (sampleNs == 0L) 65535L else
+            ((android.os.SystemClock.elapsedRealtimeNanos() - sampleNs) / 1000000L).coerceIn(0L, 65534L)
+        return ByteBuffer.allocate(20)
             .order(ByteOrder.LITTLE_ENDIAN)
             .put(heartRate.coerceIn(0, 255).toByte())
             .put(cadenceSpm.coerceIn(0, 255).toByte())
@@ -41,9 +49,11 @@ data class SensorSnapshot(
             .put(motionIntensity.coerceIn(0, 100).toByte())
             .put(climbRateMpm.coerceIn(-128, 127).toByte())
             .putShort(stepCountSession.coerceIn(0, 65535).toShort())
-            .put(batteryPercent.coerceIn(0, 100).toByte())
+            .put(batteryPercent.coerceIn(0, 255).toByte())
             .put(flags.toByte())
             .putShort((sequence and 0xFFFF).toShort())
+            .putShort((sampleNs / 1000000L).toShort())
+            .putShort(age.toShort())
             .array()
     }
 }

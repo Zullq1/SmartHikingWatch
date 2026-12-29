@@ -30,6 +30,27 @@ class HikingMonitorService : Service() {
     private var gpsManager: HikingGpsManager? = null
     private var gattServer: HikingGattServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private val sessionStarted = System.currentTimeMillis()
+    private var lastBatterySave = 0L
+    private var lastInteractive: Boolean? = null
+
+    @Synchronized
+    private fun recordBattery(phase: String, percent: Int, interactive: Boolean) {
+        val t = System.currentTimeMillis()
+        if (phase == "sample" && lastInteractive == interactive && t - lastBatterySave < 30000L) return
+        runCatching {
+            val file = java.io.File(filesDir, "battery_" + sessionStarted + ".log")
+            if (!file.exists()) file.writeText("epoch_ms,phase,percent,interactive\n")
+            file.appendText(listOf(t, phase, percent.takeIf { it in 0..100 } ?: "", interactive).joinToString(",") + "\n")
+            lastBatterySave = t
+            lastInteractive = interactive
+        }.onFailure { android.util.Log.w("Hiking", "Battery journal", it) }
+    }
+    private fun batteryBoundary(phase: String) {
+        val m = sensorManager ?: return
+        m.updateBattery()
+        recordBattery(phase, m.snapshot.value.batteryPercent, (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive)
+    }
     private var packetSequence: Int = 0
     private var fallCountdownJob: Job? = null
     private var isShuttingDown = false
@@ -79,6 +100,7 @@ class HikingMonitorService : Service() {
         )
 
         sensorManager?.start()
+        batteryBoundary("start")
         gattServer?.start()
         startAdaptiveTelemetryLoop()
     }
@@ -103,12 +125,14 @@ class HikingMonitorService : Service() {
 
                 val mgr = sensorManager ?: continue
                 mgr.refreshDynamicMetrics()
-                if (packetSequence % 15 == 0) mgr.updateBattery()
+                mgr.updateBattery()
 
                 val s = mgr.snapshot.value
                 MonitorStateHolder.update { it.copy(sensor = s) }
 
-                val packet = s.to16BytePacket(packetSequence++)
+                val interactive = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+                recordBattery("sample", s.batteryPercent, interactive)
+                val packet = s.researchPacket(packetSequence++, interactive)
                 gattServer?.sendTelemetry(packet)
             }
         }
@@ -151,6 +175,7 @@ class HikingMonitorService : Service() {
         if (isShuttingDown) return
         isShuttingDown = true
 
+        batteryBoundary("end")
         vibrateShutdown()
         MonitorStateHolder.update {
             it.copy(isSessionStopped = true, isBleConnected = false, bleAdvStatus = "STOPPED")
@@ -177,17 +202,19 @@ class HikingMonitorService : Service() {
         if (fallCountdownJob?.isActive == true) return
         enableGpsIfPermitted()
         fallCountdownJob = scope.launch {
+            gattServer?.sendEvent(3.toByte())
             for (sec in 15 downTo 1) {
                 MonitorStateHolder.update { it.copy(fallAlertCountdown = sec) }
                 vibrateAlert(longAlert = false)
                 delay(1000L)
             }
             MonitorStateHolder.update { it.copy(fallAlertCountdown = 0) }
-            triggerSosEmergency()
+            triggerSosEmergency(5.toByte())
         }
     }
 
     fun cancelFallAlert() {
+        if (fallCountdownJob?.isActive == true) gattServer?.sendEvent(4.toByte())
         fallCountdownJob?.cancel()
         fallCountdownJob = null
         MonitorStateHolder.update { it.copy(fallAlertCountdown = 0) }
@@ -201,9 +228,11 @@ class HikingMonitorService : Service() {
         vibrateConfirm()
     }
 
-    fun triggerSosEmergency() {
+    fun triggerSosEmergency() = triggerSosEmergency(WatchEvent.SOS_EMERGENCY)
+
+    private fun triggerSosEmergency(code: Byte) {
         enableGpsIfPermitted()
-        gattServer?.sendEvent(WatchEvent.SOS_EMERGENCY)
+        gattServer?.sendEvent(code)
         val currentGps = WatchGpsStateHolder.state.value
         if (currentGps.hasFix) {
             scope.launch {
@@ -302,6 +331,7 @@ class HikingMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        if (!isShuttingDown) batteryBoundary("destroy")
         scope.cancel()
         gpsManager?.stop()
         WatchGpsStateHolder.reset()
