@@ -67,6 +67,7 @@ data class WatchUiState(
     val isBleConnected: Boolean = false,
     val bleAdvStatus: String = "INIT BLE",
     val ikpScore: Int = 100,
+    val ikpReceived: Boolean = false,
     val statusCode: Int = 0,
     val isResting: Boolean = false,
     val isSessionStopped: Boolean = false,
@@ -85,6 +86,7 @@ object MonitorStateHolder {
         _uiState.value = WatchUiState()
     }
 
+    @Synchronized
     fun update(transform: (WatchUiState) -> WatchUiState) {
         _uiState.value = transform(_uiState.value)
     }

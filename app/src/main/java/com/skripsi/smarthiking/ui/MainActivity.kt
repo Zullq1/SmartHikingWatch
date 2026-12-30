@@ -160,7 +160,7 @@ fun PermissionPromptScreen(onRetry: () -> Unit) {
         Spacer(modifier = Modifier.height(10.dp))
         Button(
             onClick = onRetry,
-            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF10B981)),
+            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF55E6AC)),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().height(40.dp)
         ) {
@@ -183,79 +183,70 @@ fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
         }
     }
 
-    val bgTint = when (state.statusCode) {
-        3 -> Color(0xFF450A0A)
-        2 -> Color(0xFF451A03)
-        1 -> Color(0xFF0C192E)
-        else -> Color(0xFF061A14)
+    val accent = when {
+        !state.ikpReceived -> Frost
+        state.statusCode == 3 -> Coral
+        state.statusCode == 2 -> Amber
+        state.statusCode == 1 -> Ice
+        else -> Pine
     }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bgTint)
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { dragAccum = 0f },
-                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
-                    onDragEnd = {
-                        if (dragAccum < -45f && currentPage == 0) currentPage = 1
-                        else if (dragAccum > 45f && currentPage == 1) currentPage = 0
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Ink).pointerInput(state.fallAlertCountdown > 0) {
+            detectHorizontalDragGestures(
+                onDragStart = { dragAccum = 0f },
+                onHorizontalDrag = { _, dx -> dragAccum += dx },
+                onDragEnd = {
+                    if (state.fallAlertCountdown == 0 && kotlin.math.abs(dragAccum) > 28.dp.toPx()) {
+                        currentPage = (currentPage + if (dragAccum < 0) 1 else -1).coerceIn(0, 2)
                     }
-                )
-            }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
+                }
+            )
+        }, contentAlignment = Alignment.Center
     ) {
-        if (state.fallAlertCountdown > 0) {
-            FallAlertOverlay(secondsLeft = state.fallAlertCountdown)
-        } else {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (state.isBleConnected) Color(0xFF10B981) else Color(0xFFF59E0B))
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    val rateLabel = if (state.samplingIntervalMs <= 1000L) "1Hz" else "3s"
-                    Text(
-                        text = if (state.isBleConnected) "BLE · $rateLabel" else state.bleAdvStatus,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.LightGray
-                    )
-                }
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (currentPage == 0) {
-                        MainIkpPage(state)
-                    } else {
-                        TelemetryCompassPage(state, onRequestLocation = onRequestLocation)
+        val scale = minOf(maxWidth.value, maxHeight.value) / 192f
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+            androidx.compose.ui.unit.Density(density.density * scale, density.fontScale.coerceIn(0.95f, 1.08f))) {
+            Box(Modifier.size(192.dp), contentAlignment = Alignment.Center) {
+                if (state.fallAlertCountdown > 0) {
+                    FallAlertOverlay(state.fallAlertCountdown)
+                } else {
+                    val s = state.sensor
+                    val bat = if (s.batteryPercent in 0..100) "  ·  ${s.batteryPercent}%" else ""
+                    val link = if (state.isBleConnected) "BLE  ${state.samplingIntervalMs/1000}s" else state.bleAdvStatus
+                    Canvas(Modifier.fillMaxSize()) {
+                        val stroke = Stroke(4.dp.toPx(), cap = StrokeCap.Round)
+                        val corner = androidx.compose.ui.geometry.Offset(5.dp.toPx(),5.dp.toPx())
+                        val bounds = androidx.compose.ui.geometry.Size(182.dp.toPx(),182.dp.toPx())
+                        drawArc(Track,132f,276f,false,corner,bounds,style=stroke)
+                        if (state.ikpReceived && currentPage == 0) {
+                            drawArc(accent,132f,276f*state.ikpScore.coerceIn(0,100)/100f,false,corner,bounds,style=stroke)
+                        }
+                        if (currentPage == 0) {
+                            val peaks = Path().apply {
+                                moveTo(30.dp.toPx(),98.dp.toPx())
+                                lineTo(55.dp.toPx(),69.dp.toPx())
+                                lineTo(78.dp.toPx(),88.dp.toPx())
+                                lineTo(122.dp.toPx(),48.dp.toPx())
+                                lineTo(162.dp.toPx(),98.dp.toPx())
+                                close()
+                            }
+                            drawPath(peaks,Color(0xFF10312D))
+                        }
                     }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
-                ) {
-                    repeat(2) { idx ->
-                        Box(
-                            modifier = Modifier
-                                .size(if (currentPage == idx) 8.dp else 6.dp)
-                                .clip(CircleShape)
-                                .background(if (currentPage == idx) Color(0xFF10B981) else Color(0xFF4B5563))
-                                .clickable { currentPage = idx }
-                        )
+                    Box(Modifier.align(Alignment.TopCenter).padding(top=15.dp)) {
+                        Label(link + bat,10,if(state.isBleConnected) Pine else Amber)
+                    }
+                    when (currentPage) {
+                        0 -> IndexFace(state,accent)
+                        1 -> SensorFace(state)
+                        else -> TrailFace(state,onRequestLocation)
+                    }
+                    Row(Modifier.align(Alignment.BottomCenter).padding(bottom=12.dp), horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        repeat(3){ i ->
+                            Box(Modifier.size(if(currentPage==i) 12.dp else 4.dp,4.dp)
+                                .background(if(currentPage==i) Pine else Frost.copy(alpha=0.4f),CircleShape))
+                        }
                     }
                 }
             }
@@ -263,197 +254,107 @@ fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
     }
 }
 
+private val Ink = Color(0xFF061312)
+private val Track = Color(0xFF1D3936)
+private val Pine = Color(0xFF55E6AC)
+private val Frost = Color(0xFFB5CFC9)
+private val Ice = Color(0xFF78D7F4)
+private val Amber = Color(0xFFFFC46A)
+private val Coral = Color(0xFFFF7777)
+
 @Composable
-fun MainIkpPage(state: WatchUiState) {
-    var sosArmed by remember { mutableStateOf(false) }
-
-    LaunchedEffect(sosArmed) {
-        if (sosArmed) {
-            delay(4000L)
-            sosArmed = false
-        }
-    }
-
-    val accentColor = when (state.statusCode) {
-        3 -> Color(0xFFEF4444)
-        2 -> Color(0xFFF59E0B)
-        1 -> Color(0xFF3B82F6)
-        else -> Color(0xFF10B981)
-    }
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly,
-        modifier = Modifier.fillMaxSize()
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = "INDEKS KONDISI", fontSize = 10.sp, color = accentColor, fontWeight = FontWeight.Bold)
-            Text(
-                text = "${state.ikpScore}",
-                fontSize = 42.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
-            )
-            Text(
-                text = "❤ ${state.sensor.heartRate} bpm · 🥾 ${state.sensor.cadenceSpm} spm",
-                fontSize = 11.sp,
-                color = Color(0xFFD1D5DB),
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Button(
-                onClick = { MonitorStateHolder.serviceRef?.triggerPosToggle() },
-                colors = ButtonDefaults.buttonColors(
-                    backgroundColor = if (state.isResting) Color(0xFF2563EB) else Color(0xFF1F2937)
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f).height(40.dp)
-            ) {
-                Text(
-                    text = if (state.isResting) "Lanjut" else "Pos",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Button(
-                onClick = {
-                    if (!sosArmed) {
-                        sosArmed = true
-                    } else {
-                        sosArmed = false
-                        MonitorStateHolder.serviceRef?.triggerSosEmergency()
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(
-                    backgroundColor = if (sosArmed) Color(0xFFF59E0B) else Color(0xFFDC2626)
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f).height(40.dp)
-            ) {
-                Text(
-                    text = if (sosArmed) "KIRIM?" else "SOS",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (sosArmed) Color.Black else Color.White
-                )
-            }
-        }
-    }
+private fun Label(value: String, pt: Int, tint: Color = Color.White) {
+    Text(value, fontSize=pt.sp, fontWeight=FontWeight.Bold, color=tint, maxLines=1, textAlign=TextAlign.Center)
 }
 
 @Composable
-fun TelemetryCompassPage(
-    state: WatchUiState,
-    onRequestLocation: () -> Unit
-) {
+private fun Action(label: String, bg: Color, onTap: () -> Unit) {
+    Box(Modifier.size(58.dp,34.dp).clip(CircleShape).background(bg).clickable(onClick=onTap),
+        contentAlignment=Alignment.Center) { Label(label,11) }
+}
+
+private fun validHr(s: com.skripsi.smarthiking.model.SensorSnapshot): Boolean =
+    s.isOnBody && s.isHrValid && s.sampleNs > 0L &&
+        (android.os.SystemClock.elapsedRealtimeNanos()-s.sampleNs) in 0L..5_000_000_000L
+
+@Composable
+private fun IndexFace(state: WatchUiState, accent: Color) {
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) { if (armed) { delay(4000L); armed=false } }
     val s = state.sensor
+    val category = when {
+        !state.isBleConnected -> "HUBUNGKAN"
+        !state.ikpReceived -> "MENUNGGU"
+        state.statusCode == 3 -> "KRITIS"
+        state.statusCode == 2 -> "WASPADA"
+        state.statusCode == 1 -> "BAIK"
+        else -> "PRIMA"
+    }
+    Column(Modifier.width(152.dp), horizontalAlignment=Alignment.CenterHorizontally) {
+        Label("I K P",10,Frost)
+        Label(if(state.ikpReceived) state.ikpScore.toString() else "—",40)
+        Label(category,12,accent)
+        Spacer(Modifier.height(3.dp))
+        Label((if(validHr(s)) s.heartRate.toString() else "—")+" bpm   ·   "+s.cadenceSpm+" spm",11)
+        Spacer(Modifier.height(5.dp))
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Action(if(state.isResting) "Lanjut" else "Pos",Track) { MonitorStateHolder.serviceRef?.triggerPosToggle() }
+            Action(if(armed) "Kirim?" else "SOS", if(armed)Color(0xFFAE480E) else Color(0xFFB52E42)){
+                if(armed) MonitorStateHolder.serviceRef?.triggerSosEmergency()
+                armed = !armed
+            }
+        }
+    }
+}
+
+@Composable
+private fun SensorFace(state: WatchUiState) {
+    val s=state.sensor
+    Column(Modifier.width(144.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+        Label("FISIOLOGI",10,Frost)
+        Spacer(Modifier.height(5.dp))
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+            Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                Label(if(validHr(s)) s.heartRate.toString() else "—",23,Pine)
+                Label("HR · bpm",10)
+            }
+            Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                Label(if(validHr(s)&&s.estimateValid) s.hrvRmssd.toString() else "—",23,Color(0xFFC4ABFF))
+                Label("Est. HRV · ms",10)
+            }
+        }
+        DualSparklineCanvas(s.hrHistory,s.hrvHistory,Modifier.fillMaxWidth().height(38.dp).padding(vertical=4.dp))
+        Label("${s.stepCountSession} langkah",12)
+        Label("Gerak ${s.motionIntensity}%  ·  ${s.cadenceSpm} spm",10,Frost)
+    }
+}
+
+@Composable
+private fun TrailFace(state: WatchUiState,onRequestLocation: () -> Unit) {
     val gps by WatchGpsStateHolder.state.collectAsState()
-    val context = LocalContext.current
-
-    val gpsBg = when {
-        gps.isEnabled && gps.hasFix -> Color(0xFF065F46)
-        gps.isEnabled -> Color(0xFF92400E)
-        else -> Color(0xFF374151)
-    }
-    val gpsTextColor = when {
-        gps.isEnabled && gps.hasFix -> Color(0xFFA7F3D0)
-        gps.isEnabled -> Color(0xFFFDE68A)
-        else -> Color(0xFFE5E7EB)
-    }
-    val gpsBtnLabel = when {
-        gps.isEnabled && gps.hasFix -> "GPS ±${gps.accuracyMeters}m"
-        gps.isEnabled -> "GPS ${gps.statusLabel}"
-        gps.statusLabel == "OFF" -> "GPS OFF"
-        else -> "GPS ${gps.statusLabel}"
-    }
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly,
-        modifier = Modifier.fillMaxSize().padding(vertical = 2.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                .padding(horizontal = 8.dp, vertical = 3.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("❤ ${s.heartRate} bpm", fontSize = 9.sp, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
-                Text("💓 HRV ${s.hrvRmssd} ms", fontSize = 9.sp, color = Color(0xFFA78BFA), fontWeight = FontWeight.Bold)
+    val context=LocalContext.current
+    val s=state.sensor
+    var stop by remember { mutableStateOf(false) }
+    LaunchedEffect(stop){ if(stop){ delay(4000);stop=false } }
+    Column(Modifier.width(154.dp),horizontalAlignment=Alignment.CenterHorizontally){
+        Label("BAROMETER",10,Frost)
+        Label(if(s.altitudeValid) "${s.altitudeMeters} m" else "—",26,Pine)
+        Label("${s.azimuthDeg}° ${s.cardinalDir}   ·   ${s.climbRateMpm} m/mnt",11)
+        Spacer(Modifier.height(4.dp))
+        Label(when {
+            gps.isEnabled && gps.hasFix -> "GPS ±${gps.accuracyMeters} m"
+            gps.isEnabled -> "GPS mencari"
+            else -> "GPS nonaktif"
+        },10,Ice)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Action(if(gps.isEnabled) "GPS off" else "GPS on",Track){
+                if(!gps.isEnabled && !HikingGpsManager.hasFineLocationPermission(context)) onRequestLocation()
+                else MonitorStateHolder.serviceRef?.toggleWatchGps()
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            DualSparklineCanvas(
-                hrData = s.hrHistory,
-                hrvData = s.hrvHistory,
-                modifier = Modifier.fillMaxWidth().height(20.dp)
-            )
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                    .padding(vertical = 3.dp, horizontal = 3.dp)
-            ) {
-                Text("KADENS/GERAK", fontSize = 8.sp, color = Color(0xFF9CA3AF), fontWeight = FontWeight.Bold)
-                Text("${s.cadenceSpm} spm", fontSize = 13.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.ExtraBold)
-                Text("Gerak ${s.motionIntensity}%", fontSize = 8.sp, color = Color.LightGray)
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .background(Color(0x66111827), RoundedCornerShape(10.dp))
-                    .padding(vertical = 3.dp, horizontal = 3.dp)
-            ) {
-                Text("ELEVASI/ARAH", fontSize = 8.sp, color = Color(0xFF9CA3AF), fontWeight = FontWeight.Bold)
-                Text("${s.altitudeMeters}m", fontSize = 13.sp, color = Color(0xFFF59E0B), fontWeight = FontWeight.ExtraBold)
-                Text("${s.azimuthDeg}° ${s.cardinalDir}", fontSize = 8.sp, color = Color.LightGray)
-            }
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Button(
-                onClick = {
-                    if (!gps.isEnabled && !HikingGpsManager.hasFineLocationPermission(context)) {
-                        onRequestLocation()
-                    } else {
-                        MonitorStateHolder.serviceRef?.toggleWatchGps()
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(backgroundColor = gpsBg),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f).height(30.dp)
-            ) {
-                Text(gpsBtnLabel, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = gpsTextColor)
-            }
-
-            Button(
-                onClick = { MonitorStateHolder.serviceRef?.stopSessionAndShutdown() },
-                colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF374151)),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f).height(30.dp)
-            ) {
-                Text("AKHIRI", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFCA5A5))
+            Action(if(stop) "Yakin?" else "Akhiri",if(stop) Color(0xFFB52E42) else Track){
+                if(stop) MonitorStateHolder.serviceRef?.stopSessionAndShutdown()
+                stop=!stop
             }
         }
     }
@@ -479,8 +380,8 @@ fun DualSparklineCanvas(hrData: List<Int>, hrvData: List<Int>, modifier: Modifie
             drawPath(path = path, color = color, style = Stroke(width = 3f, cap = StrokeCap.Round))
         }
 
-        drawLineSeries(hrData, Color(0xFF10B981))
-        drawLineSeries(hrvData, Color(0xFFA78BFA))
+        drawLineSeries(hrData, Color(0xFF55E6AC))
+        drawLineSeries(hrvData, Color(0xFFC4ABFF))
     }
 }
 
@@ -494,7 +395,7 @@ fun FallAlertOverlay(secondsLeft: Int) {
             .background(Color(0xFF7F1D1D), RoundedCornerShape(16.dp))
             .padding(12.dp)
     ) {
-        Text("⚠️ JATUH TERDETEKSI", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color.Yellow)
+        Text("JATUH TERDETEKSI", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color.Yellow)
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = "SOS dikirim dalam\n$secondsLeft detik",

@@ -3,7 +3,9 @@ package com.skripsi.smarthiking.sensors
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
+import android.hardware.SensorEventListener2
+import android.os.HandlerThread
+import android.os.Handler
 import android.hardware.SensorManager
 import android.os.BatteryManager
 import com.skripsi.smarthiking.model.SensorSnapshot
@@ -17,18 +19,36 @@ import kotlin.math.sqrt
 class HikingSensorManager(
     context: Context,
     private val onFallDetected: () -> Unit
-) : SensorEventListener {
+) : SensorEventListener2 {
+    private val worker = HandlerThread("HikingSensors").apply { start() }
+    private val handler = Handler(worker.looper)
+    @Volatile private var stopped = false
+    @Volatile private var flushPending = false
+    override fun onFlushCompleted(sensor: Sensor) {
+        if (sensor.type == Sensor.TYPE_HEART_RATE) android.util.Log.d("Hiking", "HR flush complete")
+    }
+    fun requestFlush() {
+        if (stopped || flushPending) return
+        flushPending = true
+        handler.post {
+            try {
+                if (!stopped && !sensorManager.flush(this)) android.util.Log.w("Hiking", "Sensor flush unavailable")
+            } catch (e: RuntimeException) {
+                android.util.Log.w("Hiking", "Flush failed", e)
+            } finally { flushPending = false }
+        }
+    }
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
 
-    private val hrSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE)
-    private val pressureSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE)
-    private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-    private val magnetSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-    private val stepDetectorSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
-    private val stepCounterSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
-    private val offBodySensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT)
+    private val hrSensor = Sensor.TYPE_HEART_RATE
+    private val pressureSensor = Sensor.TYPE_PRESSURE
+    private val accelSensor = Sensor.TYPE_ACCELEROMETER
+    private val magnetSensor = Sensor.TYPE_MAGNETIC_FIELD
+    private val stepDetectorSensor = Sensor.TYPE_STEP_DETECTOR
+    private val stepCounterSensor = Sensor.TYPE_STEP_COUNTER
+    private val offBodySensor = Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT
 
     private val _snapshot = MutableStateFlow(SensorSnapshot())
     val snapshot: StateFlow<SensorSnapshot> = _snapshot.asStateFlow()
@@ -75,26 +95,29 @@ class HikingSensorManager(
         updateBattery()
     }
 
-    private fun registerSafe(sensor: Sensor?, rate: Int) {
-        sensor ?: return
-        try {
-            sensorManager.registerListener(this, sensor, rate)
-        } catch (_: SecurityException) {
+    private fun registerSafe(type: Int, rate: Int) {
+        val wake = sensorManager.getDefaultSensor(type, true)
+        val normal = sensorManager.getDefaultSensor(type)
+        for (sensor in listOfNotNull(wake, normal).distinct()) {
+            try {
+                if (sensorManager.registerListener(this, sensor, rate, 0, handler)) {
+                    android.util.Log.i("Hiking", "sensor=$type wake=${sensor.isWakeUpSensor}")
+                    return
+                }
+            } catch (e: RuntimeException) { android.util.Log.w("Hiking", "Sensor $type failed", e) }
         }
+        android.util.Log.w("Hiking", "No sensor registered: $type")
     }
 
     fun stop() {
-        try {
-            sensorManager.unregisterListener(this)
-        } catch (_: Exception) {
-        }
-        ibiWindow.clear()
-        hrSparkline.clear()
-        hrvSparkline.clear()
-        stepTimestamps.clear()
-        altitudeHistory.clear()
+        if (stopped) return
+        stopped = true
+        sensorManager.unregisterListener(this)
+        handler.removeCallbacksAndMessages(null)
+        worker.quitSafely()
     }
 
+    @Synchronized
     fun updateBattery() {
         val level = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         if (level in 0..100) {
@@ -102,6 +125,7 @@ class HikingSensorManager(
         }
     }
 
+    @Synchronized
     fun refreshDynamicMetrics() {
         val now = System.currentTimeMillis()
         while (stepTimestamps.isNotEmpty() && now - stepTimestamps.first() > 20_000L) {
@@ -135,7 +159,9 @@ class HikingSensorManager(
         refreshDynamicMetrics()
     }
 
+    @Synchronized
     override fun onSensorChanged(event: SensorEvent?) {
+        if (stopped) return
         event ?: return
         when (event.sensor.type) {
             Sensor.TYPE_HEART_RATE -> {
@@ -332,6 +358,7 @@ class HikingSensorManager(
         }
     }
 
+    @Synchronized
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
         if (sensor?.type == Sensor.TYPE_HEART_RATE && accuracy == SensorManager.SENSOR_STATUS_NO_CONTACT) {
             _snapshot.value = _snapshot.value.copy(isHrValid = false)

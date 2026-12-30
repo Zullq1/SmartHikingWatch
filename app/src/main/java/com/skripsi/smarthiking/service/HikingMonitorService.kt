@@ -16,6 +16,7 @@ import com.skripsi.smarthiking.sensors.HikingSensorManager
 import com.skripsi.smarthiking.sensors.WatchGpsStateHolder
 import com.skripsi.smarthiking.ui.MainActivity
 import kotlinx.coroutines.*
+import kotlinx.coroutines.android.asCoroutineDispatcher
 
 class HikingMonitorService : Service() {
 
@@ -24,6 +25,8 @@ class HikingMonitorService : Service() {
         private const val CHANNEL_ID = "smart_hiking_channel"
     }
 
+    private val telemetryThread = HandlerThread("HikingBLE").apply { start() }
+    private val telemetry = Handler(telemetryThread.looper).asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var sensorManager: HikingSensorManager? = null
@@ -92,11 +95,11 @@ class HikingMonitorService : Service() {
         gattServer = HikingGattServer(
             context = this,
             onConnectionChanged = { connected ->
-                MonitorStateHolder.update { it.copy(isBleConnected = connected) }
+                MonitorStateHolder.update { it.copy(isBleConnected = connected, ikpReceived = false) }
             },
             onDashboardCommand = { ikp, statusCode, triggerHaptic, isResting ->
                 MonitorStateHolder.update {
-                    it.copy(ikpScore = ikp, statusCode = statusCode, isResting = isResting)
+                    it.copy(ikpReceived = true, ikpScore = ikp, statusCode = statusCode, isResting = isResting)
                 }
                 if (triggerHaptic) vibrateAlert(longAlert = (statusCode >= 3))
             },
@@ -119,7 +122,7 @@ class HikingMonitorService : Service() {
     }
 
     private fun startAdaptiveTelemetryLoop() {
-        scope.launch {
+        scope.launch(telemetry) {
             val power = getSystemService(Context.POWER_SERVICE) as PowerManager
             var prevElapsed = SystemClock.elapsedRealtime()
             var prevUptime = SystemClock.uptimeMillis()
@@ -135,9 +138,13 @@ class HikingMonitorService : Service() {
                 ) 1000L else 3000L
 
                 MonitorStateHolder.update { it.copy(samplingIntervalMs = intervalMs) }
+                val waitStart = SystemClock.elapsedRealtime()
                 delay(intervalMs)
+                val afterDelay = SystemClock.elapsedRealtime()
+                if (!isActive || isShuttingDown) break
 
                 val mgr = sensorManager ?: continue
+                if (packetSequence % 3 == 0) mgr.requestFlush()
                 mgr.refreshDynamicMetrics()
                 if (packetSequence % 15 == 0) runCatching { mgr.updateBattery() }
 
@@ -156,6 +163,10 @@ class HikingMonitorService : Service() {
                     gattServer?.sendTelemetry(packet)
                 } catch (e: Exception) {
                     android.util.Log.e("Hiking", "BLE send failed", e)
+                }
+                val afterBle = SystemClock.elapsedRealtime()
+                if (elapsed > 5500L || seq % 10 == 0) {
+                    android.util.Log.i("Hiking", "timing seq=$seq wait=${afterDelay-waitStart} snapshot=${nowElapsed-afterDelay} send=${afterBle-nowElapsed}")
                 }
                 if (elapsed > 5500L || interactive != prevInteractive || seq % 10 == 0) {
                     val timing = java.nio.ByteBuffer.allocate(17)
@@ -230,6 +241,7 @@ class HikingMonitorService : Service() {
         }
 
         scope.cancel()
+        telemetryThread.quitSafely()
         gpsManager?.stop()
         WatchGpsStateHolder.reset()
         sensorManager?.stop()
@@ -381,6 +393,7 @@ class HikingMonitorService : Service() {
     override fun onDestroy() {
         if (!isShuttingDown) batteryBoundary("destroy")
         scope.cancel()
+        telemetryThread.quitSafely()
         gpsManager?.stop()
         WatchGpsStateHolder.reset()
         sensorManager?.stop()
