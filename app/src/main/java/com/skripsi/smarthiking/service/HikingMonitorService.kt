@@ -53,7 +53,7 @@ class HikingMonitorService : Service() {
     }
     private var packetSequence: Int = 0
     private var fallCountdownJob: Job? = null
-    private var isShuttingDown = false
+    @Volatile private var isShuttingDown = false
     private var fgsHasLocation = false
 
     override fun onCreate() {
@@ -62,7 +62,16 @@ class HikingMonitorService : Service() {
         WatchGpsStateHolder.reset()
         try {
             startForegroundNotification()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.e("Hiking", "Foreground notification failed", e)
+            try {
+                startForegroundNotification(simple = true)
+            } catch (fallback: Exception) {
+                android.util.Log.e("Hiking", "Cannot start foreground monitoring", fallback)
+                android.widget.Toast.makeText(this, "Layanan gagal dimulai. Periksa izin sensor dan Bluetooth.", android.widget.Toast.LENGTH_LONG).show()
+                stopSelf()
+                return
+            }
         }
 
         MonitorStateHolder.serviceRef = this
@@ -125,15 +134,24 @@ class HikingMonitorService : Service() {
 
                 val mgr = sensorManager ?: continue
                 mgr.refreshDynamicMetrics()
-                mgr.updateBattery()
+                if (packetSequence % 15 == 0) runCatching { mgr.updateBattery() }
 
                 val s = mgr.snapshot.value
                 MonitorStateHolder.update { it.copy(sensor = s) }
 
                 val interactive = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
-                recordBattery("sample", s.batteryPercent, interactive)
                 val packet = s.researchPacket(packetSequence++, interactive)
-                gattServer?.sendTelemetry(packet)
+                try {
+                    gattServer?.sendTelemetry(packet)
+                } catch (e: Exception) {
+                    android.util.Log.e("Hiking", "BLE send failed", e)
+                }
+                if (packetSequence % 10 == 0) {
+                    android.util.Log.i("Hiking", "seq=$packetSequence interactive=$interactive lock=${wakeLock?.isHeld}")
+                }
+                scope.launch(Dispatchers.IO) {
+                    if (!isShuttingDown) recordBattery("sample", s.batteryPercent, interactive)
+                }
             }
         }
     }
@@ -273,7 +291,7 @@ class HikingMonitorService : Service() {
         wakeLock?.acquire(12 * 60 * 60 * 1000L)
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(simple: Boolean = false) {
         val channel = NotificationChannel(
             CHANNEL_ID,
             "Smart Hiking Monitor",
@@ -299,32 +317,32 @@ class HikingMonitorService : Service() {
             .setCategory(NotificationCompat.CATEGORY_WORKOUT)
             .setContentIntent(pendingIntent)
 
-        val ongoingStatus = Status.Builder()
-            .addTemplate("Smart Hiking Aktif")
-            .build()
+        if (!simple) {
+            val ongoingStatus = Status.Builder()
+                .addTemplate("Smart Hiking Aktif")
+                .build()
 
-        val ongoingActivity = OngoingActivity.Builder(
-            applicationContext,
-            NOTIFICATION_ID,
-            notificationBuilder
-        )
-            .setStaticIcon(android.R.drawable.ic_menu_compass)
-            .setTouchIntent(pendingIntent)
-            .setStatus(ongoingStatus)
-            .build()
+            val ongoingActivity = OngoingActivity.Builder(
+                applicationContext,
+                NOTIFICATION_ID,
+                notificationBuilder
+            )
+                .setStaticIcon(android.R.drawable.ic_menu_compass)
+                .setTouchIntent(pendingIntent)
+                .setStatus(ongoingStatus)
+                .build()
 
-        ongoingActivity.apply(applicationContext)
+            ongoingActivity.apply(applicationContext)
+        }
 
-        val hasLoc = HikingGpsManager.hasAnyLocationPermission(this)
-        fgsHasLocation = hasLoc
+        val hasLoc = !simple && HikingGpsManager.hasAnyLocationPermission(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val fgsType = if (hasLoc) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
-            }
+            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (Build.VERSION.SDK_INT >= 34) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+            if (hasLoc) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             startForeground(NOTIFICATION_ID, notificationBuilder.build(), fgsType)
+            fgsHasLocation = hasLoc
         } else {
             startForeground(NOTIFICATION_ID, notificationBuilder.build())
         }
