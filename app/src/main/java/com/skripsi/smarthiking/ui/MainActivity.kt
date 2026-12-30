@@ -160,7 +160,7 @@ fun PermissionPromptScreen(onRetry: () -> Unit) {
         Spacer(modifier = Modifier.height(10.dp))
         Button(
             onClick = onRetry,
-            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF55E6AC)),
+            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF42DDF0)),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().height(40.dp)
         ) {
@@ -218,21 +218,11 @@ fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
                         val stroke = Stroke(4.dp.toPx(), cap = StrokeCap.Round)
                         val corner = androidx.compose.ui.geometry.Offset(5.dp.toPx(),5.dp.toPx())
                         val bounds = androidx.compose.ui.geometry.Size(182.dp.toPx(),182.dp.toPx())
-                        drawArc(Track,132f,276f,false,corner,bounds,style=stroke)
+                        if (currentPage == 0) drawArc(Track,132f,276f,false,corner,bounds,style=stroke)
                         if (state.ikpReceived && currentPage == 0) {
-                            drawArc(accent,132f,276f*state.ikpScore.coerceIn(0,100)/100f,false,corner,bounds,style=stroke)
+                            drawArc(Pine,132f,276f*state.ikpScore.coerceIn(0,100)/100f,false,corner,bounds,style=stroke)
                         }
-                        if (currentPage == 0) {
-                            val peaks = Path().apply {
-                                moveTo(30.dp.toPx(),98.dp.toPx())
-                                lineTo(55.dp.toPx(),69.dp.toPx())
-                                lineTo(78.dp.toPx(),88.dp.toPx())
-                                lineTo(122.dp.toPx(),48.dp.toPx())
-                                lineTo(162.dp.toPx(),98.dp.toPx())
-                                close()
-                            }
-                            drawPath(peaks,Color(0xFF10312D))
-                        }
+
                     }
                     Box(Modifier.align(Alignment.TopCenter).padding(top=15.dp)) {
                         Label(link + bat,10,if(state.isBleConnected) Pine else Amber)
@@ -244,7 +234,7 @@ fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
                     }
                     Row(Modifier.align(Alignment.BottomCenter).padding(bottom=12.dp), horizontalArrangement=Arrangement.spacedBy(4.dp)){
                         repeat(3){ i ->
-                            Box(Modifier.size(if(currentPage==i) 12.dp else 4.dp,4.dp)
+                            Box(Modifier.size(4.dp)
                                 .background(if(currentPage==i) Pine else Frost.copy(alpha=0.4f),CircleShape))
                         }
                     }
@@ -254,22 +244,22 @@ fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
     }
 }
 
-private val Ink = Color(0xFF061312)
-private val Track = Color(0xFF1D3936)
-private val Pine = Color(0xFF55E6AC)
-private val Frost = Color(0xFFB5CFC9)
-private val Ice = Color(0xFF78D7F4)
+private val Ink = Color(0xFF080F19)
+private val Track = Color(0xFF26374B)
+private val Pine = Color(0xFF42DDF0)
+private val Frost = Color(0xFFADC0D3)
+private val Ice = Color(0xFF42DDF0)
 private val Amber = Color(0xFFFFC46A)
 private val Coral = Color(0xFFFF7777)
 
 @Composable
 private fun Label(value: String, pt: Int, tint: Color = Color.White) {
-    Text(value, fontSize=pt.sp, fontWeight=FontWeight.Bold, color=tint, maxLines=1, textAlign=TextAlign.Center)
+    Text(value, fontSize=pt.sp, fontFamily=androidx.compose.ui.text.font.FontFamily.SansSerif, fontWeight=if (pt >= 20) FontWeight.SemiBold else FontWeight.Medium, lineHeight=(pt+2).sp, color=tint, maxLines=1, textAlign=TextAlign.Center)
 }
 
 @Composable
 private fun Action(label: String, bg: Color, onTap: () -> Unit) {
-    Box(Modifier.size(58.dp,34.dp).clip(CircleShape).background(bg).clickable(onClick=onTap),
+    Box(Modifier.size(58.dp,36.dp).clip(CircleShape).background(bg).clickable(onClick=onTap),
         contentAlignment=Alignment.Center) { Label(label,11) }
 }
 
@@ -291,15 +281,15 @@ private fun IndexFace(state: WatchUiState, accent: Color) {
         else -> "PRIMA"
     }
     Column(Modifier.width(152.dp), horizontalAlignment=Alignment.CenterHorizontally) {
-        Label("I K P",10,Frost)
+        Label("IKP",11,Frost)
         Label(if(state.ikpReceived) state.ikpScore.toString() else "—",40)
         Label(category,12,accent)
         Spacer(Modifier.height(3.dp))
-        Label((if(validHr(s)) s.heartRate.toString() else "—")+" bpm   ·   "+s.cadenceSpm+" spm",11)
+        Label((if(validHr(s)) s.heartRate.toString() else "—")+" bpm",12,Coral)
         Spacer(Modifier.height(5.dp))
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             Action(if(state.isResting) "Lanjut" else "Pos",Track) { MonitorStateHolder.serviceRef?.triggerPosToggle() }
-            Action(if(armed) "Kirim?" else "SOS", if(armed)Color(0xFFAE480E) else Color(0xFFB52E42)){
+            Action(if(armed) "Kirim?" else "SOS", if(armed)Color(0xFFAE480E) else Color(0xFFC12F46)){
                 if(armed) MonitorStateHolder.serviceRef?.triggerSosEmergency()
                 armed = !armed
             }
@@ -311,7 +301,7 @@ private fun IndexFace(state: WatchUiState, accent: Color) {
 private fun SensorFace(state: WatchUiState) {
     val s=state.sensor
     Column(Modifier.width(144.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-        Label("FISIOLOGI",10,Frost)
+        Label("Sensor",11,Frost)
         Spacer(Modifier.height(5.dp))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
             Column(horizontalAlignment=Alignment.CenterHorizontally) {
@@ -337,8 +327,8 @@ private fun TrailFace(state: WatchUiState,onRequestLocation: () -> Unit) {
     var stop by remember { mutableStateOf(false) }
     LaunchedEffect(stop){ if(stop){ delay(4000);stop=false } }
     Column(Modifier.width(154.dp),horizontalAlignment=Alignment.CenterHorizontally){
-        Label("BAROMETER",10,Frost)
-        Label(if(s.altitudeValid) "${s.altitudeMeters} m" else "—",26,Pine)
+        Label("Elevasi",11,Frost)
+        Label(if(s.altitudeValid) "${s.altitudeMeters} mdpl" else "—",26,Pine)
         Label("${s.azimuthDeg}° ${s.cardinalDir}   ·   ${s.climbRateMpm} m/mnt",11)
         Spacer(Modifier.height(4.dp))
         Label(when {
@@ -346,7 +336,12 @@ private fun TrailFace(state: WatchUiState,onRequestLocation: () -> Unit) {
             gps.isEnabled -> "GPS mencari"
             else -> "GPS nonaktif"
         },10,Ice)
-        Spacer(Modifier.height(6.dp))
+        val started = MonitorStateHolder.serviceRef?.monitorStartedMs
+        if (started != null) {
+            val sec = (android.os.SystemClock.elapsedRealtime()-started).coerceAtLeast(0L)/1000
+            Label("%02d:%02d:%02d".format(sec/3600,sec/60%60,sec%60),14)
+        }
+        Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Action(if(gps.isEnabled) "GPS off" else "GPS on",Track){
                 if(!gps.isEnabled && !HikingGpsManager.hasFineLocationPermission(context)) onRequestLocation()
@@ -374,13 +369,13 @@ fun DualSparklineCanvas(hrData: List<Int>, hrvData: List<Int>, modifier: Modifie
             values.forEachIndexed { idx, v ->
                 val x = idx * stepX
                 val normY = (v - minV) / range
-                val y = size.height - (normY * (size.height - 6f) + 3f)
+                val y = (if (color == Coral) 0.5f else 1f) * size.height - (normY * size.height * 0.38f + size.height * 0.06f)
                 if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             drawPath(path = path, color = color, style = Stroke(width = 3f, cap = StrokeCap.Round))
         }
 
-        drawLineSeries(hrData, Color(0xFF55E6AC))
+        drawLineSeries(hrData, Coral)
         drawLineSeries(hrvData, Color(0xFFC4ABFF))
     }
 }

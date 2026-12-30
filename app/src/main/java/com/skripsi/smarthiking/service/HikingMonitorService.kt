@@ -59,6 +59,8 @@ class HikingMonitorService : Service() {
     @Volatile private var isShuttingDown = false
     private var fgsHasLocation = false
 
+    val monitorStartedMs = SystemClock.elapsedRealtime()
+
     override fun onCreate() {
         super.onCreate()
         MonitorStateHolder.reset()
