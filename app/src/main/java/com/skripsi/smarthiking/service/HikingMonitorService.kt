@@ -120,6 +120,11 @@ class HikingMonitorService : Service() {
 
     private fun startAdaptiveTelemetryLoop() {
         scope.launch {
+            val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+            var prevElapsed = SystemClock.elapsedRealtime()
+            var prevUptime = SystemClock.uptimeMillis()
+            var prevInteractive = power.isInteractive
+            var prevLock = wakeLock?.isHeld == true
             while (isActive && !isShuttingDown) {
                 val currentState = MonitorStateHolder.uiState.value
 
@@ -140,12 +145,37 @@ class HikingMonitorService : Service() {
                 MonitorStateHolder.update { it.copy(sensor = s) }
 
                 val interactive = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val nowUptime = SystemClock.uptimeMillis()
+                val elapsed = nowElapsed - prevElapsed
+                val uptime = nowUptime - prevUptime
+                val held = wakeLock?.isHeld == true
+                val seq = packetSequence
                 val packet = s.researchPacket(packetSequence++, interactive)
                 try {
                     gattServer?.sendTelemetry(packet)
                 } catch (e: Exception) {
                     android.util.Log.e("Hiking", "BLE send failed", e)
                 }
+                if (elapsed > 5500L || interactive != prevInteractive || seq % 10 == 0) {
+                    val timing = java.nio.ByteBuffer.allocate(17)
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        .put(0x60.toByte()).putShort(seq.toShort())
+                        .putInt(elapsed.toInt()).putInt(uptime.toInt())
+                        .putShort(intervalMs.toShort())
+                        .put((if (prevInteractive) 1 else 0).toByte())
+                        .put((if (interactive) 1 else 0).toByte())
+                        .put((if (prevLock) 1 else 0).toByte())
+                        .put((if (held) 1 else 0).toByte()).array()
+                    launch {
+                        delay(220L)
+                        if (!isShuttingDown) gattServer?.sendTiming(timing)
+                    }
+                }
+                prevElapsed = nowElapsed
+                prevUptime = nowUptime
+                prevInteractive = interactive
+                prevLock = held
                 if (packetSequence % 10 == 0) {
                     android.util.Log.i("Hiking", "seq=$packetSequence interactive=$interactive lock=${wakeLock?.isHeld}")
                 }

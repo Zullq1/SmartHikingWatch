@@ -164,6 +164,12 @@ class HikingGattServer(
         notifyCharacteristic(device, char, payload16Bytes)
     }
 
+    fun sendTiming(payload: ByteArray) {
+        val device = connectedDevice ?: return
+        val char = eventChar ?: return
+        notifyCharacteristic(device, char, payload)
+    }
+
     fun sendEvent(eventCode: Byte) {
         val device = connectedDevice ?: return
         val char = eventChar ?: return
