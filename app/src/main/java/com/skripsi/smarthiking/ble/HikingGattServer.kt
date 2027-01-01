@@ -38,7 +38,9 @@ class HikingGattServer(
     private var telemetryChar: BluetoothGattCharacteristic? = null
     private var eventChar: BluetoothGattCharacteristic? = null
     private var gpsChar: BluetoothGattCharacteristic? = null
-    private var connectedDevice: BluetoothDevice? = null
+    private var telemetryEnabled = false
+    private var eventsEnabled = false
+    @Volatile private var connectedDevice: BluetoothDevice? = null
 
     fun start() {
         if (adapter == null || !adapter.isEnabled) {
@@ -211,18 +213,19 @@ class HikingGattServer(
     }
 
     private val gattCallback = object : BluetoothGattServerCallback() {
+        @Synchronized
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                connectedDevice = device
-                onConnectionChanged(true)
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 if (connectedDevice?.address == device.address) {
+                    telemetryEnabled = false
+                    eventsEnabled = false
                     connectedDevice = null
                     onConnectionChanged(false)
                 }
             }
         }
 
+        @Synchronized
         override fun onDescriptorWriteRequest(
             device: BluetoothDevice,
             requestId: Int,
@@ -235,6 +238,18 @@ class HikingGattServer(
             if (responseNeeded) {
                 gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             }
+            if (descriptor.uuid != CCCD_UUID || preparedWrite || offset != 0) return
+            val id = descriptor.characteristic.uuid
+            if (id != CHAR_TELEMETRY_UUID && id != CHAR_EVENT_UUID) return
+            if (connectedDevice != null && connectedDevice != device) return
+            val enabled = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            if (!enabled && !value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)) return
+            val wasReady = telemetryEnabled && eventsEnabled
+            connectedDevice = device
+            if (id == CHAR_TELEMETRY_UUID) telemetryEnabled = enabled else eventsEnabled = enabled
+            val ready = telemetryEnabled && eventsEnabled
+            if (wasReady != ready) onConnectionChanged(ready)
+            if (!telemetryEnabled && !eventsEnabled) connectedDevice = null
         }
 
         override fun onCharacteristicWriteRequest(

@@ -54,12 +54,11 @@ class HikingMonitorService : Service() {
         m.updateBattery()
         recordBattery(phase, m.snapshot.value.batteryPercent, (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive)
     }
-    private var packetSequence: Int = 0
+    private val sessionCounter = SessionCounter()
     private var fallCountdownJob: Job? = null
     @Volatile private var isShuttingDown = false
     private var fgsHasLocation = false
 
-    val monitorStartedMs = SystemClock.elapsedRealtime()
 
     override fun onCreate() {
         super.onCreate()
@@ -97,7 +96,10 @@ class HikingMonitorService : Service() {
         gattServer = HikingGattServer(
             context = this,
             onConnectionChanged = { connected ->
-                MonitorStateHolder.update { it.copy(isBleConnected = connected, ikpReceived = false) }
+                if (!isShuttingDown) MonitorStateHolder.update {
+                    it.copy(isBleConnected = connected, ikpReceived = false,
+                        sessionStartMs = sessionCounter.connection(connected, SystemClock.elapsedRealtime()))
+                }
             },
             onDashboardCommand = { ikp, statusCode, triggerHaptic, isResting ->
                 MonitorStateHolder.update {
@@ -130,6 +132,7 @@ class HikingMonitorService : Service() {
             var prevUptime = SystemClock.uptimeMillis()
             var prevInteractive = power.isInteractive
             var prevLock = wakeLock?.isHeld == true
+            var tick = 0
             while (isActive && !isShuttingDown) {
                 val currentState = MonitorStateHolder.uiState.value
 
@@ -146,9 +149,9 @@ class HikingMonitorService : Service() {
                 if (!isActive || isShuttingDown) break
 
                 val mgr = sensorManager ?: continue
-                if (packetSequence % 3 == 0) mgr.requestFlush()
+                if (tick % 3 == 0) mgr.requestFlush()
                 mgr.refreshDynamicMetrics()
-                if (packetSequence % 15 == 0) runCatching { mgr.updateBattery() }
+                if (tick++ % 15 == 0) runCatching { mgr.updateBattery() }
 
                 val s = mgr.snapshot.value
                 MonitorStateHolder.update { it.copy(sensor = s) }
@@ -159,10 +162,18 @@ class HikingMonitorService : Service() {
                 val elapsed = nowElapsed - prevElapsed
                 val uptime = nowUptime - prevUptime
                 val held = wakeLock?.isHeld == true
-                val seq = packetSequence
-                val packet = s.researchPacket(packetSequence++, interactive)
+                val session = MonitorStateHolder.uiState.value
+                if (session.sessionStartMs == null) {
+                    prevElapsed = nowElapsed
+                    prevUptime = nowUptime
+                    prevInteractive = interactive
+                    prevLock = held
+                    continue
+                }
+                val seq = sessionCounter.next() ?: continue
+                val packet = s.researchPacket(seq, interactive)
                 try {
-                    gattServer?.sendTelemetry(packet)
+                    if (session.isBleConnected) gattServer?.sendTelemetry(packet)
                 } catch (e: Exception) {
                     android.util.Log.e("Hiking", "BLE send failed", e)
                 }
@@ -170,7 +181,7 @@ class HikingMonitorService : Service() {
                 if (elapsed > 5500L || seq % 10 == 0) {
                     android.util.Log.i("Hiking", "timing seq=$seq wait=${afterDelay-waitStart} snapshot=${nowElapsed-afterDelay} send=${afterBle-nowElapsed}")
                 }
-                if (elapsed > 5500L || interactive != prevInteractive || seq % 10 == 0) {
+                if (session.isBleConnected && (elapsed > 5500L || interactive != prevInteractive || seq % 10 == 0)) {
                     val timing = java.nio.ByteBuffer.allocate(17)
                         .order(java.nio.ByteOrder.LITTLE_ENDIAN)
                         .put(0x60.toByte()).putShort(seq.toShort())
@@ -189,8 +200,8 @@ class HikingMonitorService : Service() {
                 prevUptime = nowUptime
                 prevInteractive = interactive
                 prevLock = held
-                if (packetSequence % 10 == 0) {
-                    android.util.Log.i("Hiking", "seq=$packetSequence interactive=$interactive lock=${wakeLock?.isHeld}")
+                if (seq % 10 == 0) {
+                    android.util.Log.i("Hiking", "seq=$seq interactive=$interactive lock=${wakeLock?.isHeld}")
                 }
                 scope.launch(Dispatchers.IO) {
                     if (!isShuttingDown) recordBattery("sample", s.batteryPercent, interactive)
@@ -239,7 +250,7 @@ class HikingMonitorService : Service() {
         batteryBoundary("end")
         vibrateShutdown()
         MonitorStateHolder.update {
-            it.copy(isSessionStopped = true, isBleConnected = false, bleAdvStatus = "STOPPED")
+            it.copy(sessionStartMs = null, isSessionStopped = true, isBleConnected = false, bleAdvStatus = "STOPPED")
         }
 
         scope.cancel()

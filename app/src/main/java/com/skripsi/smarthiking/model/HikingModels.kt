@@ -64,6 +64,7 @@ object WatchEvent {
 }
 
 data class WatchUiState(
+    val sessionStartMs: Long? = null,
     val isBleConnected: Boolean = false,
     val bleAdvStatus: String = "INIT BLE",
     val ikpScore: Int = 100,

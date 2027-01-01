@@ -336,11 +336,16 @@ private fun TrailFace(state: WatchUiState,onRequestLocation: () -> Unit) {
             gps.isEnabled -> "GPS mencari"
             else -> "GPS nonaktif"
         },10,Ice)
-        val started = MonitorStateHolder.serviceRef?.monitorStartedMs
-        if (started != null) {
-            val sec = (android.os.SystemClock.elapsedRealtime()-started).coerceAtLeast(0L)/1000
-            Label("%02d:%02d:%02d".format(sec/3600,sec/60%60,sec%60),14)
+        val started = state.sessionStartMs
+        var sec by remember(started) { mutableStateOf(0L) }
+        LaunchedEffect(started) {
+            if (started != null) while (true) {
+                val elapsed = (android.os.SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
+                sec = elapsed / 1000L
+                delay(1000L - elapsed % 1000L)
+            }
         }
+        Label("%02d:%02d:%02d".format(sec/3600,sec/60%60,sec%60),14)
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Action(if(gps.isEnabled) "GPS off" else "GPS on",Track){
