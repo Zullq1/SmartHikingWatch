@@ -55,6 +55,7 @@ class HikingMonitorService : Service() {
         recordBattery(phase, m.snapshot.value.batteryPercent, (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive)
     }
     private val sessionCounter = SessionCounter()
+    @Volatile private var lastIndexMs = 0L
     private var fallCountdownJob: Job? = null
     @Volatile private var isShuttingDown = false
     private var fgsHasLocation = false
@@ -95,13 +96,23 @@ class HikingMonitorService : Service() {
 
         gattServer = HikingGattServer(
             context = this,
-            onConnectionChanged = { connected ->
-                if (!isShuttingDown) MonitorStateHolder.update {
-                    it.copy(isBleConnected = connected, ikpReceived = false,
-                        sessionStartMs = sessionCounter.connection(connected, SystemClock.elapsedRealtime()))
+            onConnectionChanged = { connected, id ->
+                if (!isShuttingDown) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (connected) sessionCounter.select(id)
+                    val started = sessionCounter.connection(connected, now)
+                    val fresh = connected && started != MonitorStateHolder.uiState.value.sessionStartMs
+                    if (fresh) sensorManager?.beginSession(now)
+                    MonitorStateHolder.update {
+                        it.copy(isBleConnected = connected, ikpReceived = false,
+                            statusCode = if (fresh) 0 else it.statusCode,
+                            isResting = if (fresh) false else it.isResting,
+                            sessionStartMs = started)
+                    }
                 }
             },
             onDashboardCommand = { ikp, statusCode, triggerHaptic, isResting ->
+                lastIndexMs = SystemClock.elapsedRealtime()
                 MonitorStateHolder.update {
                     it.copy(ikpReceived = true, ikpScore = ikp, statusCode = statusCode, isResting = isResting)
                 }
@@ -154,7 +165,12 @@ class HikingMonitorService : Service() {
                 if (tick++ % 15 == 0) runCatching { mgr.updateBattery() }
 
                 val s = mgr.snapshot.value
-                MonitorStateHolder.update { it.copy(sensor = s) }
+                MonitorStateHolder.update {
+                    val fresh = SystemClock.elapsedRealtime() - lastIndexMs <= 5500L &&
+                        s.isOnBody && s.isHrValid && s.sampleNs > 0L &&
+                        SystemClock.elapsedRealtimeNanos() - s.sampleNs in 0L..5_000_000_000L
+                    it.copy(sensor = s, ikpReceived = it.ikpReceived && fresh)
+                }
 
                 val interactive = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
                 val nowElapsed = SystemClock.elapsedRealtime()
@@ -170,7 +186,7 @@ class HikingMonitorService : Service() {
                     prevLock = held
                     continue
                 }
-                val seq = sessionCounter.next() ?: continue
+                val seq = sessionCounter.next(session.sessionStartMs) ?: continue
                 val packet = s.researchPacket(seq, interactive)
                 try {
                     if (session.isBleConnected) gattServer?.sendTelemetry(packet)
@@ -317,17 +333,20 @@ class HikingMonitorService : Service() {
     }
 
     private fun vibrateConfirm() {
+        sensorManager?.markVibration(120L)
         getVibrator()?.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
     }
 
     private fun vibrateShutdown() {
         val pattern = longArrayOf(0, 120, 100, 260)
+        sensorManager?.markVibration(pattern.sum())
         getVibrator()?.vibrate(VibrationEffect.createWaveform(pattern, -1))
     }
 
     private fun vibrateAlert(longAlert: Boolean) {
         val vibrator = getVibrator() ?: return
         val pattern = if (longAlert) longArrayOf(0, 400, 150, 400, 150, 500) else longArrayOf(0, 250, 150, 250)
+        sensorManager?.markVibration(pattern.sum())
         vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
     }
 

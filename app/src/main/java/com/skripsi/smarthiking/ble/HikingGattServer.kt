@@ -16,7 +16,7 @@ import java.util.UUID
 @SuppressLint("MissingPermission")
 class HikingGattServer(
     private val context: Context,
-    private val onConnectionChanged: (Boolean) -> Unit,
+    private val onConnectionChanged: (Boolean, Long?) -> Unit,
     private val onDashboardCommand: (ikp: Int, statusCode: Int, triggerHaptic: Boolean, isResting: Boolean) -> Unit,
     private val onAdvStatusChanged: (String) -> Unit = {},
     private val onStopSessionRequested: () -> Unit = {}
@@ -38,6 +38,8 @@ class HikingGattServer(
     private var telemetryChar: BluetoothGattCharacteristic? = null
     private var eventChar: BluetoothGattCharacteristic? = null
     private var gpsChar: BluetoothGattCharacteristic? = null
+    private var pendingSession: Long? = null
+    private var pendingDevice: BluetoothDevice? = null
     private var telemetryEnabled = false
     private var eventsEnabled = false
     @Volatile private var connectedDevice: BluetoothDevice? = null
@@ -157,7 +159,7 @@ class HikingGattServer(
         } catch (_: Exception) {
         }
         connectedDevice = null
-        onConnectionChanged(false)
+        onConnectionChanged(false, null)
     }
 
     fun sendTelemetry(payload16Bytes: ByteArray) {
@@ -216,11 +218,15 @@ class HikingGattServer(
         @Synchronized
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (pendingDevice == device) {
+                    pendingSession = null
+                    pendingDevice = null
+                }
                 if (connectedDevice?.address == device.address) {
                     telemetryEnabled = false
                     eventsEnabled = false
                     connectedDevice = null
-                    onConnectionChanged(false)
+                    onConnectionChanged(false, null)
                 }
             }
         }
@@ -248,10 +254,11 @@ class HikingGattServer(
             connectedDevice = device
             if (id == CHAR_TELEMETRY_UUID) telemetryEnabled = enabled else eventsEnabled = enabled
             val ready = telemetryEnabled && eventsEnabled
-            if (wasReady != ready) onConnectionChanged(ready)
+            if (wasReady != ready) onConnectionChanged(ready, pendingSession.takeIf { pendingDevice == device })
             if (!telemetryEnabled && !eventsEnabled) connectedDevice = null
         }
 
+        @Synchronized
         override fun onCharacteristicWriteRequest(
             device: BluetoothDevice,
             requestId: Int,
@@ -265,7 +272,17 @@ class HikingGattServer(
                 gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             }
 
-            if (characteristic.uuid == CHAR_COMMAND_UUID && value.size >= 3) {
+            if (preparedWrite || offset != 0 || characteristic.uuid != CHAR_COMMAND_UUID) return
+            // SH + reserved zero + 48-bit little-endian session creation timestamp.
+            if (value.size == 9 && value[0].toInt() == 83 && value[1].toInt() == 72 && value[2].toInt() == 0) {
+                if (connectedDevice != null && connectedDevice != device) return
+                pendingDevice = device
+                pendingSession = (3..8).fold(0L) { id, i ->
+                    id or ((value[i].toLong() and 255L) shl (8 * (i - 3)))
+                }
+                return
+            }
+            if (value.size == 3 && connectedDevice == device) {
                 val ikp = value[0].toInt() and 0xFF
                 val statusCode = value[1].toInt() and 0xFF
                 val flags = value[2].toInt() and 0xFF

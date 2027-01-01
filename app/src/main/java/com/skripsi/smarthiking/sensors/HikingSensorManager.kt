@@ -61,7 +61,31 @@ class HikingSensorManager(
     // Pedometer Hybrid (Hardware Step Detector + Real-Time Accelerometer Peak Detector)
     private val stepTimestamps = ArrayDeque<Long>()
     private var sessionSteps = 0
-    private var initialStepCounterBase = -1
+    private val motionGuard = MotionGuard()
+    private var sessionSince = 0L
+
+    @Synchronized
+    fun markVibration(durationMs: Long) {
+        motionGuard.suppress(android.os.SystemClock.elapsedRealtime(), durationMs)
+        prevAccelMagnitude = 9.81f
+    }
+
+    @Synchronized
+    fun beginSession(now: Long) {
+        sessionSince = now
+        hrSparkline.clear()
+        hrvSparkline.clear()
+        altitudeHistory.clear()
+        _snapshot.value = _snapshot.value.copy(hrHistory = emptyList(), hrvHistory = emptyList(), climbRateMpm = 0)
+        motionGuard.reset(now)
+        sessionSteps = 0
+        stepTimestamps.clear()
+        lastAccelStepMs = 0L
+        lastHwStepMs = 0L
+        smoothedEnmo = 0f
+        prevAccelMagnitude = 9.81f
+        refreshDynamicMetrics()
+    }
     private var lastAccelStepMs = 0L
     private var lastHwStepMs = 0L
     private var prevAccelMagnitude = 9.81f
@@ -163,6 +187,7 @@ class HikingSensorManager(
     override fun onSensorChanged(event: SensorEvent?) {
         if (stopped) return
         event ?: return
+        val eventMs = event.timestamp / 1_000_000L
         when (event.sensor.type) {
             Sensor.TYPE_HEART_RATE -> {
                 val bpm = event.values.firstOrNull()?.toInt() ?: 0
@@ -194,6 +219,10 @@ class HikingSensorManager(
                 hasGravity = true
 
                 val magnitude = sqrt(ax * ax + ay * ay + az * az)
+                if (eventMs < sessionSince || motionGuard.blocked(eventMs)) {
+                    processFallDetection(magnitude)
+                    return
+                }
                 val enmo = abs(magnitude - 9.81f)
                 smoothedEnmo = (0.18f * enmo) + (0.82f * smoothedEnmo)
 
@@ -217,6 +246,7 @@ class HikingSensorManager(
             }
 
             Sensor.TYPE_STEP_DETECTOR -> {
+                if (eventMs < sessionSince || motionGuard.blocked(eventMs)) return
                 val now = System.currentTimeMillis()
                 lastHwStepMs = now
                 // Hindari penghitungan ganda jika baru terdeteksi akselerometer < 350 ms lalu
@@ -227,14 +257,10 @@ class HikingSensorManager(
 
             Sensor.TYPE_STEP_COUNTER -> {
                 val totalSinceBoot = event.values.firstOrNull()?.toInt() ?: return
-                if (initialStepCounterBase < 0) {
-                    initialStepCounterBase = totalSinceBoot
-                } else {
-                    val hwDelta = (totalSinceBoot - initialStepCounterBase).coerceAtLeast(0)
-                    if (hwDelta > sessionSteps) {
-                        sessionSteps = hwDelta
-                        _snapshot.value = _snapshot.value.copy(stepCountSession = sessionSteps)
-                    }
+                val hwDelta = motionGuard.count(totalSinceBoot, eventMs)
+                if (hwDelta > sessionSteps) {
+                    sessionSteps = hwDelta
+                    _snapshot.value = _snapshot.value.copy(stepCountSession = sessionSteps)
                 }
             }
 
@@ -262,7 +288,7 @@ class HikingSensorManager(
         if (hrSparkline.size >= maxSparklinePoints) hrSparkline.removeFirst()
         hrSparkline.addLast(bpm)
 
-        if (rmssd > 0) {
+        if (freshIbi && rmssd > 0) {
             if (hrvSparkline.size >= maxSparklinePoints) hrvSparkline.removeFirst()
             hrvSparkline.addLast(rmssd)
         }

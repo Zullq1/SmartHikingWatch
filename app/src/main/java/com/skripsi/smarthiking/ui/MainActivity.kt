@@ -190,8 +190,15 @@ fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
         state.statusCode == 1 -> Ice
         else -> Pine
     }
+    val panel = when {
+        !state.ikpReceived || currentPage != 0 -> Ink
+        state.statusCode == 3 -> Color(0xFF511724)
+        state.statusCode == 2 -> Color(0xFF482906)
+        state.statusCode == 1 -> Color(0xFF102E54)
+        else -> Color(0xFF093A29)
+    }
     BoxWithConstraints(
-        Modifier.fillMaxSize().background(Ink).pointerInput(state.fallAlertCountdown > 0) {
+        Modifier.fillMaxSize().background(panel).pointerInput(state.fallAlertCountdown > 0) {
             detectHorizontalDragGestures(
                 onDragStart = { dragAccum = 0f },
                 onHorizontalDrag = { _, dx -> dragAccum += dx },
@@ -220,7 +227,7 @@ fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
                         val bounds = androidx.compose.ui.geometry.Size(182.dp.toPx(),182.dp.toPx())
                         if (currentPage == 0) drawArc(Track,132f,276f,false,corner,bounds,style=stroke)
                         if (state.ikpReceived && currentPage == 0) {
-                            drawArc(Pine,132f,276f*state.ikpScore.coerceIn(0,100)/100f,false,corner,bounds,style=stroke)
+                            drawArc(accent,132f,276f*state.ikpScore.coerceIn(0,100)/100f,false,corner,bounds,style=stroke)
                         }
 
                     }
@@ -246,10 +253,10 @@ fun SmartHikingPagerRoot(onRequestLocation: () -> Unit) {
 
 private val Ink = Color(0xFF080F19)
 private val Track = Color(0xFF26374B)
-private val Pine = Color(0xFF42DDF0)
+private val Pine = Color(0xFF65E4A5)
 private val Frost = Color(0xFFADC0D3)
-private val Ice = Color(0xFF42DDF0)
-private val Amber = Color(0xFFFFC46A)
+private val Ice = Color(0xFF85C4FF)
+private val Amber = Color(0xFFFFAC54)
 private val Coral = Color(0xFFFF7777)
 
 @Composable
